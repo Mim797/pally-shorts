@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -19,15 +19,16 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: System deps (fonts + ffmpeg)
+      - name: System deps (fonts + ffmpeg + xvfb + mesa)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core >/dev/null
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core xvfb libgl1-mesa-dri libegl1 >/dev/null
 
       - name: Node deps + Chrome
         run: |
           npm install --no-audit --no-fund
           npx puppeteer browsers install chrome
+          npx puppeteer browsers install chrome-headless-shell || true
 
       - name: Python deps
         run: pip install edge-tts
@@ -40,7 +41,7 @@ jobs:
 
       - name: Render frames + encode MP4
         run: |
-          node scripts/render.mjs
+          xvfb-run -a -s "-screen 0 1080x1920x24" node scripts/render.mjs
           ls frames | wc -l
           ffmpeg -y -framerate 30 -i frames/f_%04d.jpg -i public/voice.mp3 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart blood-cell.mp4
           ffprobe -v error -show_entries format=duration,size -of default=nw=1 blood-cell.mp4
