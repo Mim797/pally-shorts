@@ -1,0 +1,51 @@
+name: voiceclone
+on:
+  workflow_dispatch:
+
+jobs:
+  xtts_clone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: cache models
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/tts
+            ~/.cache/huggingface
+            ~/.cache/torch
+          key: xtts-models-v3
+      - name: install
+        run: |
+          python -m pip install -q --upgrade pip
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q torchcodec --index-url https://download.pytorch.org/whl/cpu || pip install -q torchcodec
+          pip install -q coqui-tts
+      - name: prepare speaker wav
+        run: ffmpeg -y -i scripts/andalus/voice_sample.mp3 -ar 24000 -ac 1 speaker.wav
+      - name: synth clone
+        env:
+          COQUI_TOS_AGREED: '1'
+        run: |
+          python - <<'PY'
+          import os, traceback
+          try:
+              from TTS.api import TTS
+              text = open('scripts/andalus/voice_sample.txt', encoding='utf-8').read().strip()
+              print('chars', len(text), flush=True)
+              t = TTS('tts_models/multilingual/multi-dataset/xtts_v2').to('cpu')
+              t.tts_to_file(text=text, language='ar', speaker_wav='speaker.wav', file_path='out_xtts_clone.mp3')
+              print('size', os.path.getsize('out_xtts_clone.mp3'), flush=True)
+          except Exception:
+              traceback.print_exc()
+              raise
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-xtts-clone
+          path: out_xtts_clone.mp3
