@@ -1,4 +1,4 @@
-name: andalus-film
+name: andalus-v2
 on:
   workflow_dispatch:
     inputs:
@@ -6,10 +6,64 @@ on:
         description: 'optional note'
         required: false
         default: ''
+
 permissions:
   contents: write
+
 jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Cache XTTS model
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/tts
+            ~/.cache/huggingface
+            ~/.cache/torch
+          key: xtts-models-v3
+
+      - name: Cache voice clips (per script version)
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/tts
+          key: andalus-clips-v2-${{ hashFiles('scripts/andalus/script_data.py', 'scripts/andalus/voice_all.py') }}
+
+      - name: Install Coqui XTTS (CPU)
+        run: |
+          python -m pip install -q --upgrade pip
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q torchcodec --index-url https://download.pytorch.org/whl/cpu || pip install -q torchcodec
+          pip install -q coqui-tts soundfile
+
+      - name: Synthesize all narration clips (XTTS-v2, default speaker)
+        env:
+          COQUI_TOS_AGREED: '1'
+          TTS_OUT: build/tts
+        run: python scripts/andalus/voice_all.py
+
+      - name: Show durations
+        run: |
+          cat build/tts/durations.json
+          ls -la build/tts
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: andalus-tts-v2
+          path: build/tts/
+          retention-days: 14
+
   build:
+    needs: voice
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -24,42 +78,59 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core fonts-hosny-amiri fonts-kacst >/dev/null
           ffmpeg -version | head -1
-          fc-list | grep -i -E "amiri|naskh" | head -10
+          fc-list | grep -i -E "amiri" | head -8
           fc-match -f '%{family}|%{file}\n' 'Amiri:bold'
 
       - name: Python deps
-        run: pip install --quiet -U edge-tts pillow numpy requests
+        run: pip install --quiet pillow numpy requests
 
-      - name: Build film (vertical 1080x1920)
+      - name: Download TTS clips
+        uses: actions/download-artifact@v4
+        with:
+          name: andalus-tts-v2
+          path: build/tts
+
+      - name: Cache downloaded images
+        uses: actions/cache@v4
+        with:
+          path: build/img
+          key: andalus-img-v2
+
+      - name: Build film v2 (1080x1920, 30fps)
         run: python scripts/andalus/build.py
 
       - name: Inspect output
         run: |
           cat build/info.txt || true
-          cat build/info.json || true
-          ls -la build/ build/stills || true
+          python - <<'PY'
+          import json
+          d = json.load(open('build/info.json', encoding='utf-8'))
+          print(json.dumps({k: d.get(k) for k in ('duration','size_mb','total_audio','shots_count','frames')}, ensure_ascii=False, indent=1))
+          print('fonts', d.get('caption_font'))
+          print('clips', json.dumps(d.get('clips'), ensure_ascii=False))
+          PY
+          ls -la build build/frames build/shots | head -60
 
       - name: Upload artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: andalus-film
+          name: andalus-video-v2
           path: |
-            build/andalus.mp4
-            build/andalus-master.mp4
-            build/stills/
+            build/andalus-v2.mp4
+            build/frames/
             build/info.json
             build/info.txt
             build/andalus.ass
           retention-days: 14
 
       - name: Publish release (stable download link)
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd build
-          zip -j -q stills.zip stills/*.jpg
-          cd ..
-          gh release delete andalus-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create andalus-latest build/andalus.mp4 build/andalus-master.mp4 build/stills.zip build/info.txt \
-            --title "قصة الأندلس — فيلم عمودي 1080×1920" \
-            --notes "صوت عربي فصحى مشكول، ترجمة كاريوكي، صور ويكيميديا كومنز، أبيات لسان الدين بن الخطيب وأبي البقاء الرندي"
+          cd build/frames && zip -j -q ../frames.zip *.jpg && cd ../..
+          gh release delete andalus-v2 --yes --cleanup-tag 2>/dev/null || true
+          gh release create andalus-v2 build/andalus-v2.mp4 build/frames.zip build/info.json build/info.txt \
+            --title "قصة الأندلس v2 — صوت XTTS + ترجمة مشكولة صحيحة" \
+            --notes "فيلم عمودي 1080×1920: صوت XTTS-v2 (المتحدث الافتراضي)، ترجمة عربية مشكولة بتظليل الكلمة كاملةً (بلا تقسيم حروف)، مشاهد 2–4 ثوانٍ بصور ويكيميديا كومنز، حركات كاميرا متنوعة مع parallax، بلا موسيقى."
