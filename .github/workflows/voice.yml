@@ -18,24 +18,30 @@ jobs:
             ~/.local/share/tts
             ~/.cache/huggingface
             ~/.cache/torch
-          key: xtts-models-v1
+          key: xtts-models-v2
       - name: install
         run: |
           python -m pip install -q --upgrade pip
           pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install -q "coqui-tts[codec]"
+          pip install -q torchcodec --index-url https://download.pytorch.org/whl/cpu || pip install -q torchcodec
+          pip install -q coqui-tts
+          python -c "import torch, torchcodec; print('torch', torch.__version__, 'torchcodec ok')" || true
       - name: synth sample
         run: |
           python - <<'PY'
-          import os
-          from TTS.api import TTS
-          text = open('scripts/andalus/voice_sample.txt', encoding='utf-8').read().strip()
-          print('chars', len(text), flush=True)
-          t = TTS('tts_models/multilingual/multi-dataset/xtts_v2').to('cpu')
-          spk = t.speakers[0] if t.speakers else None
-          print('speaker', spk, flush=True)
-          t.tts_to_file(text=text, language='ar', speaker=spk, file_path='out_xtts.mp3')
-          print('size', os.path.getsize('out_xtts.mp3'), flush=True)
+          import os, traceback
+          try:
+              from TTS.api import TTS
+              text = open('scripts/andalus/voice_sample.txt', encoding='utf-8').read().strip()
+              print('chars', len(text), flush=True)
+              t = TTS('tts_models/multilingual/multi-dataset/xtts_v2').to('cpu')
+              spk = t.speakers[0] if t.speakers else None
+              print('speaker', spk, flush=True)
+              t.tts_to_file(text=text, language='ar', speaker=spk, file_path='out_xtts.mp3')
+              print('size', os.path.getsize('out_xtts.mp3'), flush=True)
+          except Exception:
+              traceback.print_exc()
+              raise
           PY
       - uses: actions/upload-artifact@v4
         if: always()
