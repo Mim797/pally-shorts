@@ -12,18 +12,26 @@ jobs:
       - uses: actions/checkout@v4
       - name: install tools
         run: pip install -q -U yt-dlp faster-whisper
-      - name: download audio
+      - name: download audio (cobalt)
         run: |
           URL="${{ github.event.inputs.url }}"
-          yt-dlp -v -f "ba/b" --extractor-args "youtube:player_client=tv,web_safari,android_vr" -o "audio.%(ext)s" "$URL" && exit 0
-          yt-dlp -v -f "ba/b" --extractor-args "youtube:player_client=android_vr,ios" -o "audio.%(ext)s" "$URL" && exit 0
-          yt-dlp -v -f "ba/b" -o "audio.%(ext)s" "$URL"
+          curl -s -X POST https://api.cobalt.tools/ -H "Accept: application/json" -H "Content-Type: application/json" -d "{\"url\":\"$URL\",\"downloadMode\":\"audio\",\"audioFormat\":\"mp3\"}" -o co.json
+          echo "cobalt: $(cat co.json | head -c 400)"
+          U=$(python3 -c "import json;d=json.load(open('co.json'));print(d.get('url','') or '')" || true)
+          if [ -n "$U" ]; then curl -L -o audio.mp3 "$U"; else echo "no url from cobalt"; fi
+          ls -la audio.* || true
+      - name: fallback yt-dlp
+        if: false
+        run: yt-dlp -f "ba/b" -o "audio.%(ext)s" "${{ github.event.inputs.url }}"
       - name: whisper
         run: |
           python - <<'PY'
           from faster_whisper import WhisperModel
           import glob, json
-          f = (glob.glob('audio.*') or ['audio.webm'])[0]
+          fs = glob.glob('audio.*')
+          if not fs:
+              print('NO AUDIO FILE'); raise SystemExit(1)
+          f=fs[0]
           model = WhisperModel('large-v3', device='cpu', compute_type='int8')
           segs, info = model.transcribe(f, language='ar', vad_filter=True, beam_size=5)
           out=[]
@@ -37,6 +45,7 @@ jobs:
           print('segments', len(out))
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: yt-transcript
           path: |
