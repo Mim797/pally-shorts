@@ -1,8 +1,19 @@
 name: build-short
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'preview (QA sample frames + bench) or full (render the mp4)'
+        required: true
+        default: 'preview'
+        type: choice
+        options:
+          - preview
+          - full
+      sample:
+        description: 'preview sample times in seconds, comma separated (optional)'
+        required: false
+        default: ''
 
 jobs:
   build:
@@ -19,35 +30,73 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: System deps (fonts + ffmpeg + xvfb + mesa)
+      - name: Cache Chrome
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/puppeteer
+          key: puppeteer-${{ runner.os }}-${{ hashFiles('package.json') }}
+
+      - name: System deps (ffmpeg, Arabic fonts, xvfb, mesa)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core xvfb libgl1-mesa-dri libegl1 >/dev/null
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core fonts-hosny-amiri xvfb libgl1-mesa-dri libegl1 libglu1-mesa >/dev/null
+          fc-list | grep -i -E "amiri|naskh" | head -20
 
       - name: Node deps + Chrome
         run: |
           npm install --no-audit --no-fund
           npx puppeteer browsers install chrome
-          npx puppeteer browsers install chrome-headless-shell || true
 
       - name: Python deps
         run: pip install edge-tts
 
+      - name: Vendor three.js (no CDN at render time)
+        run: |
+          mkdir -p public/vendor/addons
+          if [ -f node_modules/three/build/three.module.js ]; then
+            cp node_modules/three/build/three.module.js public/vendor/three.module.js
+          else
+            cp node_modules/three/build/three.module.min.js public/vendor/three.module.js
+          fi
+          cp -r node_modules/three/examples/jsm/. public/vendor/addons/
+          ls public/vendor | head
+          du -sh public/vendor
+
       - name: Download red blood cell model (optional)
         run: python scripts/get_model.py
 
-      - name: TTS voiceover
+      - name: TTS voiceover (fully vowelled)
         run: python scripts/tts.py
 
-      - name: Render frames + encode MP4
+      - name: Render
+        env:
+          MODE: ${{ inputs.mode }}
+          SAMPLE: ${{ inputs.sample }}
         run: |
           xvfb-run -a -s "-screen 0 1080x1920x24" node scripts/render.mjs
+
+      - name: Encode MP4 (loudness normalised)
+        if: ${{ inputs.mode == 'full' }}
+        run: |
           ls frames | wc -l
-          ffmpeg -y -framerate 30 -i frames/f_%04d.jpg -i public/voice.mp3 -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest -movflags +faststart blood-cell.mp4
-          ffprobe -v error -show_entries format=duration,size -of default=nw=1 blood-cell.mp4
+          ffmpeg -y -framerate 30 -i frames/f_%04d.jpg -i public/voice.mp3 \
+            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -profile:v high -level 4.2 \
+            -c:a aac -b:a 192k -ar 48000 -af loudnorm=I=-14:TP=-1.5:LRA=11 \
+            -shortest -movflags +faststart blood-cell-v2.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate \
+            -of default=nw=1 blood-cell-v2.mp4
+          ls -la blood-cell-v2.mp4
 
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.mode == 'full' }}
         with:
-          name: blood-cell
-          path: blood-cell.mp4
+          name: blood-cell-v2
+          path: blood-cell-v2.mp4
           retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.mode != 'full' }}
+        with:
+          name: qa-frames
+          path: qa/
+          retention-days: 7
