@@ -2,13 +2,13 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<title>الكرية الحمراء 3D</title>
+<title>رحلة الكرية الحمراء — v2</title>
 <style>
   html,body{margin:0;background:#000;overflow:hidden}
   canvas#c2{width:1080px;height:1920px;display:block}
 </style>
 <script type="importmap">
-{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+{"imports":{"three":"/vendor/three.module.js","three/addons/":"/vendor/addons/"}}
 </script>
 </head>
 <body>
@@ -16,125 +16,1017 @@
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-const W=1080,H=1920;
-const c2=document.getElementById('c2'), ctx=c2.getContext('2d');
-const glc=document.createElement('canvas'); glc.width=W; glc.height=H;
-const renderer=new THREE.WebGLRenderer({canvas:glc,antialias:true,alpha:true});
-renderer.setPixelRatio(1); renderer.setSize(W,H,false);
-renderer.setClearColor(0x000000,0);
-renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.25;
-renderer.outputColorSpace=THREE.SRGBColorSpace;
-if('useLegacyLights' in renderer) renderer.useLegacyLights=true;
-const scene=new THREE.Scene(); const cam=new THREE.PerspectiveCamera(40,W/H,0.1,200); cam.position.set(0,0,12);
-scene.add(new THREE.HemisphereLight(0xffd8e0,0x2a0008,0.75));
-const d1=new THREE.DirectionalLight(0xffffff,1.6); d1.position.set(6,10,9); scene.add(d1);
-const p1=new THREE.PointLight(0xff3050,2.2,60); p1.position.set(-4,-3,4); scene.add(p1);
-const p2=new THREE.PointLight(0x66aaff,1.4,60); p2.position.set(5,3,-6); scene.add(p2);
+/* ============================================================================
+   Single continuous "blood world": one vessel tunnel, camera travels between
+   stations (marrow -> flow -> macro -> recycling -> renewal -> heart -> wide).
+   PBR + IBL (RoomEnvironment/PMREM) + soft shadows + bloom + ACES + fake DOF.
+   Fully vowelled Arabic captions, shaped by the browser (HarfBuzz) on 2D canvas.
+   Deterministic: every value is a pure function of t (window.seek(t)).
+   ========================================================================== */
 
-let proto=null, G=[], big, big2, big6, big7, s1=[], s2=[], s3=[], s5=[], s4c, tube, ring;
-const DUR=47.15;
-const S=[0,9.70,20.03,26.70,32.72,37.61,43.57,47.15];
-const CAP=['في كل ثانية، داخل جسمك، مصنع لا يتوقف: نخاع العظم ينتج أكثر من مليوني كرية حمراء جديدة.','كل كرية تعيش نحو 120 يوماً، وتقطع رحلة طويلة داخل عروقك، تحمل الأكسجين إلى كل خلية في جسمك.','شكلها مثل قرص مجوّف، يساعدها على الانثناء والمرور في أضيق الشعيرات.','وعندما تشيخ، يلتقطها الطحال والكبد، ويعيدان تدوير حديدها.','وهكذا يتجدّد دمك كله تقريباً كل أربعة أشهر.','سبعة آلاف لتر من الدم يضخها قلبك كل يوم، بلا توقف.','جسمك، في كل ثانية، يصنع الحياة.'];
-const FONT_TITLE='bold 74px Tahoma, "Noto Sans Arabic", "DejaVu Sans", Arial';
-const FONT_CAP='bold 58px Tahoma, "Noto Sans Arabic", "DejaVu Sans", Arial';
-const FONT_NUM='bold 66px Tahoma, "Noto Sans Arabic", "DejaVu Sans", Arial';
+const W = 1080, H = 1920;
+const DUR = 47.15;
+const S = [0, 9.70, 20.03, 26.70, 32.72, 37.61, 43.57, 47.15];
+const FPS = 30;
 
-function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};}
-const RND=mulberry32(777);
+/* ---------- text (full tashkeel, exactly as briefed) ---------- */
+const CAP = [
+  'فِي كُلِّ ثَانِيَةٍ، دَاخِلَ جِسْمِكَ، مَصْنَعٌ لَا يَتَوَقَّفُ: نُخَاعُ الْعَظْمِ يُنْتِجُ أَكْثَرَ مِنْ مِلْيُونَيْ كُرَيَّةٍ حَمْرَاءَ جَدِيدَةٍ.',
+  'كُلُّ كُرَيَّةٍ تَعِيشُ نَحْوَ 120 يَوْمًا، وَتَقْطَعُ رِحْلَةً طَوِيلَةً دَاخِلَ عُرُوقِكَ، تَحْمِلُ الْأُكْسِجِينَ إِلَى كُلِّ خَلِيَّةٍ فِي جِسْمِكَ.',
+  'شَكْلُهَا مِثْلُ قُرْصٍ مُجَوَّفٍ، يُسَاعِدُهَا عَلَى الِانْثِنَاءِ وَالْمُرُورِ فِي أَضْيَقِ الشُّعَيْرَاتِ.',
+  'وَعِنْدَمَا تَشِيخُ، يَلْتَقِطُهَا الطِّحَالُ وَالْكَبِدُ، وَيُعِيدَانِ تَدْوِيرَ حَدِيدِهَا.',
+  'وَهَكَذَا يَتَجَدَّدُ دَمُكَ كُلُّهُ تَقْرِيبًا كُلَّ أَرْبَعَةِ أَشْهُرٍ.',
+  'سَبْعَةُ آلَافِ لِتْرٍ مِنَ الدَّمِ يَضْخُهَا قَلْبُكَ كُلَّ يَوْمٍ، بِلَا تَوَقُّفٍ.',
+  'جِسْمُكَ، فِي كُلِّ ثَانِيَةٍ، يَصْنَعُ الْحَيَاةَ.'
+];
+const TITLE_START = 'الْكُرَيَّةُ الْحَمْرَاءُ';
+const TITLE_END = 'جِسْمُكَ يَصْنَعُ الْحَيَاةَ';
+/* RLM (U+200F) first so the paragraph direction is RTL even if a digit leads */
+const NUM_A = '\u200F2,000,000 / ثَانِيَة';
+const NUM_B = '\u200F7,000 لِتْر / يَوْم';
 
-function makeProcedural(){
-  const g=new THREE.Group();
-  const R=1.3, N=24;
-  const h=r=>0.22+0.75*(r/R)*(r/R);
-  const pts=[];
-  pts.push(new THREE.Vector2(0.0001,h(0)));
-  for(let i=1;i<=N;i++){ const r=R*i/N; pts.push(new THREE.Vector2(r,h(r))); }
-  for(let i=N;i>=0;i--){ const r=R*i/N; pts.push(new THREE.Vector2(Math.max(r,0.0001),-h(r))); }
-  const geo=new THREE.LatheGeometry(pts,64);
-  geo.computeVertexNormals();
-  const mat=new THREE.MeshStandardMaterial({color:0xb3121f,roughness:0.35,metalness:0.15});
-  const m=new THREE.Mesh(geo,mat);
-  m.rotation.x=Math.PI/2;
-  g.add(m);
-  const box=new THREE.Box3().setFromObject(g); const size=box.getSize(new THREE.Vector3());
-  const s0=1/Math.max(size.x,size.y,size.z);
-  g.scale.multiplyScalar(s0);
+/* ---------- helpers ---------- */
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const smoothstep = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const smoother = x => { x = clamp(x, 0, 1); return x * x * x * (x * (x * 6 - 15) + 10); };
+const lerp = (a, b, u) => a + (b - a) * u;
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const RND = mulberry32(20261225);
+const rnd = (a = 0, b = 1) => a + (b - a) * RND();
+
+/* ================= 2D overlay canvas ================= */
+const c2 = document.getElementById('c2');
+const ctx = c2.getContext('2d', { alpha: false });
+ctx.direction = 'rtl';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'alphabetic';
+
+/* ================= WebGL ================= */
+const glc = document.createElement('canvas');
+glc.width = W; glc.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glc, antialias: false, alpha: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const BG = 0x12030a;
+scene.background = new THREE.Color(BG);
+scene.fog = new THREE.FogExp2(0x1a040c, 0.0165);
+
+const cam = new THREE.PerspectiveCamera(40, W / H, 0.08, 420);
+cam.position.set(0, 1.5, 52);
+
+/* ---------- IBL ---------- */
+let envOK = false;
+try {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envRT = pmrem.fromScene(new RoomEnvironment(), 0.06);
+  scene.environment = envRT.texture;
+  envOK = true;
+} catch (e) { console.log('ENV: fallback — ' + e.message); }
+const ENV_I = envOK ? 0.85 : 0;
+
+/* ---------- lights ---------- */
+const hemi = new THREE.HemisphereLight(0xff9aa8, 0x1a0206, 0.55);
+scene.add(hemi);
+
+const key = new THREE.DirectionalLight(0xffd9cf, 2.6);
+key.position.set(12, 18, 14);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 0.5;
+key.shadow.camera.far = 90;
+key.shadow.camera.left = -13; key.shadow.camera.right = 13;
+key.shadow.camera.top = 13; key.shadow.camera.bottom = -13;
+key.shadow.bias = -0.0009;
+key.shadow.radius = 3.5;
+scene.add(key);
+scene.add(key.target);
+
+const rim = new THREE.DirectionalLight(0x7fb6ff, 1.9);
+rim.position.set(-14, -6, -12);
+scene.add(rim);
+
+const fill = new THREE.DirectionalLight(0xff5a6a, 0.9);
+fill.position.set(-6, 8, 10);
+scene.add(fill);
+
+/* ---------- textures ---------- */
+function radialTex(stops) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  for (const [p, col] of stops) grd.addColorStop(p, col);
+  g.fillStyle = grd; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+const DOT = radialTex([[0, 'rgba(255,255,255,1)'], [0.28, 'rgba(255,235,235,0.85)'], [0.62, 'rgba(255,120,140,0.28)'], [1, 'rgba(255,60,90,0)']]);
+const BOKEH = radialTex([[0, 'rgba(255,190,200,0.55)'], [0.55, 'rgba(255,120,150,0.28)'], [0.85, 'rgba(255,80,120,0.10)'], [1, 'rgba(255,60,90,0)']]);
+
+/* ================= geometry ================= */
+/* biconcave red cell, lathe profile: thin dimpled centre, thick rounded rim */
+function cellGeometry(radialSegs = 32, profileSegs = 22) {
+  const R = 1;
+  const halfT = t => (0.19 + 0.44 * Math.pow(t, 1.7)) * (1 - Math.pow(Math.max(0, (t - 0.80) / 0.20), 2.2));
+  const top = [];
+  for (let i = 0; i <= profileSegs; i++) { const t = i / profileSegs; top.push(new THREE.Vector2(Math.max(0.0008, R * t), halfT(t))); }
+  const pts = top.concat(top.slice(0, top.length - 1).reverse().map(p => new THREE.Vector2(p.x, -p.y)));
+  const g = new THREE.LatheGeometry(pts, radialSegs);
+  g.rotateX(Math.PI / 2);
+  g.computeVertexNormals();
   return g;
 }
-async function loadProto(){
-  try{
-    const r=await fetch('./model.glb',{cache:'no-store'});
-    if(!r.ok) throw new Error('http '+r.status);
-    const buf=await r.arrayBuffer();
-    const dv=new DataView(buf);
-    if(dv.getUint32(0,true)!==0x46546C67) throw new Error('not glb');
-    const gltf=await new Promise((res,rej)=>new GLTFLoader().parse(buf,'',res,rej));
-    const p=gltf.scene;
-    const box=new THREE.Box3().setFromObject(p); const size=box.getSize(new THREE.Vector3()); const ctr=box.getCenter(new THREE.Vector3());
-    const s0=1/Math.max(size.x,size.y,size.z,0.0001);
-    p.scale.multiplyScalar(s0); p.position.set(-ctr.x*s0,-ctr.y*s0,-ctr.z*s0);
-    p.traverse(o=>{ if(o.isMesh&&o.material){ const ms=Array.isArray(o.material)?o.material:[o.material]; for(const mm of ms){ mm.metalness=0.15; mm.roughness=0.35; } } });
-    console.log('MODEL: glb loaded');
-    return p;
-  }catch(e){
-    console.warn('MODEL: procedural fallback — '+e.message);
-    return makeProcedural();
+const CELL_GEO = cellGeometry(34, 22);
+
+function lumpySphere(radius, detail, amp) {
+  const g = new THREE.IcosahedronGeometry(radius, detail);
+  const pos = g.attributes.position;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const d = 1 + amp * (0.55 * Math.sin(v.x * 1.7) + 0.45 * Math.cos(v.y * 2.1) + 0.32 * Math.sin(v.z * 2.6) + 0.22 * Math.cos(v.x * 3.7 + v.y * 2.9));
+    v.multiplyScalar(d);
+    pos.setXYZ(i, v.x, v.y, v.z);
   }
-}
-function cell(sc){ const c=proto.clone(true); c.scale.setScalar(sc); return c; }
-function buildScenes(){
-  for(let i=0;i<7;i++){ const g=new THREE.Group(); g.visible=false; scene.add(g); G.push(g); }
-  big=cell(1.15); G[0].add(big);
-  for(let i=0;i<90;i++){ const c=cell(0.12+RND()*0.2); G[0].add(c); s1.push({m:c,ph:RND()*6.28,sp:0.25+RND()*0.5}); }
-  big2=cell(1.35); G[1].add(big2);
-  for(let i=0;i<40;i++){ const c=cell(0.15+RND()*0.25); G[1].add(c); s2.push({m:c,x:(RND()-0.5)*10,y:RND()*24-12,z:-RND()*12}); }
-  tube=new THREE.Mesh(new THREE.CylinderGeometry(3.1,3.1,44,40,1,true), new THREE.MeshPhongMaterial({color:0x6d1a28,side:THREE.DoubleSide,transparent:true,opacity:0.25}));
-  tube.rotation.x=Math.PI/2; G[2].add(tube);
-  for(let i=0;i<120;i++){ const c=cell(0.2+RND()*0.2); G[2].add(c); s3.push({m:c,x:(RND()-0.5)*4.4,y:(RND()-0.5)*4.4,z0:-RND()*44,sp:5+RND()*5}); }
-  ring=new THREE.Mesh(new THREE.TorusGeometry(1.15,0.18,20,60), new THREE.MeshPhongMaterial({color:0x8e2a3a,shininess:40}));
-  ring.rotation.y=Math.PI/2; ring.position.x=-2.2; G[3].add(ring);
-  s4c=cell(0.55); G[3].add(s4c);
-  for(let i=0;i<80;i++){ const c=cell(0.25+RND()*0.5); G[4].add(c); s5.push({m:c,ph:RND()*6.28,r:1.5+RND()*5,z:(RND()-0.5)*8}); }
-  big6=cell(1.3); G[5].add(big6);
-  big7=cell(1.25); G[6].add(big7);
-}
-function wrap(txt){ ctx.font=FONT_CAP; const words=txt.split(' '); const lines=[]; let cur=''; for(const w of words){ const test=cur?cur+' '+w:w; if(ctx.measureText(test).width>W-150&&cur){lines.push(cur); cur=w;} else cur=test; } if(cur)lines.push(cur); return lines; }
-function draw(t){
-  t=Math.max(0,Math.min(DUR-0.001,t));
-  let si=0; for(let i=0;i<7;i++) if(t>=S[i]) si=i;
-  for(let i=0;i<7;i++) G[i].visible=(i===si);
-  const lt=t-S[si];
-  cam.position.set(0,0,12);
-  if(si===0){ const k=1+0.08*Math.sin(lt*6.2); big.scale.setScalar(1.15*k); big.rotation.set(0,lt*0.5,0); for(const p of s1){ const a=p.ph+lt*p.sp; const r=1.6+((lt*p.sp)%3.2); p.m.position.set(Math.cos(a)*r, Math.sin(a)*r*0.8, Math.sin(a*1.3)*1.5); } cam.position.z=13-0.35*Math.min(lt,9); }
-  if(si===1){ big2.rotation.set(0.3,lt*0.9,0); for(const p of s2){ const y=(((p.y-lt*1.6+24)%24)+24)%24; p.m.position.set(p.x, y-12, p.z); } }
-  if(si===2){ for(const p of s3){ const z=(((p.z0+lt*p.sp)%44)+44)%44-40; p.m.position.set(p.x*0.9, p.y*0.9, z); p.m.rotation.set(lt*2,0,0); } }
-  if(si===3){ const a=Math.min(lt/4.0,1); s4c.position.x=-4+8*a; const sq=1-0.5*Math.exp(-Math.pow((a-0.5)*3.2,2)); s4c.scale.setScalar(0.55*sq*0.9); s4c.rotation.set(0,lt*1.5,0); }
-  if(si===4){ for(const p of s5){ const a=p.ph+lt*0.4; p.m.position.set(Math.cos(a)*p.r, Math.sin(a)*p.r*0.7, p.z); p.m.rotation.set(0,0,lt); } }
-  if(si===5){ const k=1+0.14*Math.sin(lt*7.5); big6.scale.setScalar(1.3*k); big6.rotation.set(0,lt*0.4,0); }
-  if(si===6){ big7.scale.setScalar(1.25+0.05*Math.sin(lt*7)); big7.rotation.set(0,lt*0.3,0); }
-  cam.lookAt(0,0,0);
-  renderer.render(scene,cam);
-  const g=ctx.createRadialGradient(W/2,H*0.42,60,W/2,H*0.5,W); g.addColorStop(0,'#3a0710'); g.addColorStop(0.55,'#180208'); g.addColorStop(1,'#050003');
-  ctx.fillStyle=g; ctx.fillRect(0,0,W,H); ctx.drawImage(glc,0,0);
-  const fb=Math.min(...S.slice(1,7).map(b=>Math.abs(t-b))); if(fb<0.25){ ctx.fillStyle='rgba(255,220,225,'+(0.55*(1-fb/0.25))+')'; ctx.fillRect(0,0,W,H); }
-  ctx.textAlign='center'; ctx.direction='rtl';
-  if(si===1){ ctx.font=FONT_NUM; ctx.fillStyle='#ffd166'; ctx.fillText('2,000,000 / ثانية',W/2,200); }
-  if(si===5){ ctx.font=FONT_NUM; ctx.fillStyle='#ffd166'; ctx.fillText('7,000 لتر / يوم',W/2,200); }
-  if(si===0){ ctx.font=FONT_TITLE; ctx.fillStyle='#ffd166'; ctx.fillText('الكرية الحمراء',W/2,170); }
-  if(si===6){ ctx.font=FONT_TITLE; ctx.fillStyle='#ffd166'; ctx.fillText('جسمك يصنع الحياة',W/2,170); }
-  const lines=wrap(CAP[si]); const lh=74; const boxH=lines.length*lh+70; const y0=H-150-boxH;
-  ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.beginPath(); if(ctx.roundRect){ctx.roundRect(40,y0,W-80,boxH,28);}else{ctx.rect(40,y0,W-80,boxH);} ctx.fill();
-  ctx.font=FONT_CAP; ctx.fillStyle='#fff'; ctx.lineWidth=6; ctx.strokeStyle='rgba(0,0,0,0.7)';
-  lines.forEach((ln,i)=>{ const yy=y0+40+i*lh+40; ctx.strokeText(ln,W/2,yy); ctx.fillText(ln,W/2,yy); });
-  ctx.fillStyle='rgba(255,255,255,0.25)'; ctx.fillRect(60,H-90,W-120,8); ctx.fillStyle='#ff5d73'; ctx.fillRect(W-60-((W-120)*(t/DUR)),H-90,(W-120)*(t/DUR),8);
+  g.computeVertexNormals();
+  return g;
 }
 
-proto=await loadProto();
-buildScenes(); draw(0);
-try{ await document.fonts.ready; }catch(e){}
+/* ================= materials ================= */
+const cellMat = new THREE.MeshPhysicalMaterial({
+  color: 0xb5121f, roughness: 0.38, metalness: 0.0,
+  clearcoat: 0.65, clearcoatRoughness: 0.28,
+  sheen: 0.45, sheenColor: new THREE.Color(0xff6a78), sheenRoughness: 0.7,
+  envMapIntensity: ENV_I * 1.1
+});
+const crowdMat = new THREE.MeshPhysicalMaterial({
+  color: 0xa8101c, roughness: 0.45, metalness: 0.0,
+  clearcoat: 0.45, clearcoatRoughness: 0.35,
+  sheen: 0.35, sheenColor: new THREE.Color(0xff5f70),
+  envMapIntensity: ENV_I
+});
+const wallMat = new THREE.MeshStandardMaterial({
+  color: 0x5e0b18, roughness: 0.88, metalness: 0.0,
+  side: THREE.BackSide, transparent: true, opacity: 0.82,
+  emissive: new THREE.Color(0x35040d), emissiveIntensity: 0.9,
+  envMapIntensity: ENV_I * 0.4
+});
+
+/* ================= vessel tunnel ================= */
+const TUBE_Z0 = 66, TUBE_Z1 = -186, TUBE_R = 16;
+{
+  const len = TUBE_Z0 - TUBE_Z1;
+  const g = new THREE.CylinderGeometry(TUBE_R, TUBE_R, len, 64, 1, true);
+  g.rotateX(Math.PI / 2);
+  g.translate(0, 0, (TUBE_Z0 + TUBE_Z1) / 2);
+  const wall = new THREE.Mesh(g, wallMat);
+  wall.receiveShadow = true;
+  scene.add(wall);
+
+  /* inner faint glow layer so the wall reads as wet tissue */
+  const g2 = new THREE.CylinderGeometry(TUBE_R * 0.986, TUBE_R * 0.986, len, 48, 1, true);
+  g2.rotateX(Math.PI / 2);
+  g2.translate(0, 0, (TUBE_Z0 + TUBE_Z1) / 2);
+  const inner = new THREE.Mesh(g2, new THREE.MeshBasicMaterial({
+    color: 0x6a0a1c, transparent: true, opacity: 0.16,
+    side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: true
+  }));
+  scene.add(inner);
+}
+
+/* station centres along the tunnel */
+const ST = [34, 4, -28, -62, -94, -128, -158];
+
+/* ================= hero cells (GLB if available, procedural otherwise) ================= */
+let proto = null;
+async function loadProto() {
+  try {
+    const r = await fetch('./model.glb', { cache: 'no-store' });
+    if (!r.ok) throw new Error('http ' + r.status);
+    const buf = await r.arrayBuffer();
+    const dv = new DataView(buf);
+    if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('not glb');
+    const gltf = await new Promise((res, rej) => new GLTFLoader().parse(buf, '', res, rej));
+    const box = new THREE.Box3().setFromObject(gltf.scene);
+    const size = box.getSize(new THREE.Vector3());
+    const ctr = box.getCenter(new THREE.Vector3());
+    const s0 = 1 / Math.max(size.x, size.y, size.z, 0.0001);
+    const holder = new THREE.Group();
+    gltf.scene.scale.multiplyScalar(s0);
+    gltf.scene.position.set(-ctr.x * s0, -ctr.y * s0, -ctr.z * s0);
+    holder.add(gltf.scene);
+    console.log('MODEL: glb loaded (' + size.x.toFixed(2) + ' x ' + size.y.toFixed(2) + ' x ' + size.z.toFixed(2) + ')');
+    return holder;
+  } catch (e) {
+    console.log('MODEL: procedural fallback — ' + e.message);
+    const m = new THREE.Mesh(CELL_GEO, cellMat);
+    const holder = new THREE.Group(); holder.add(m);
+    return holder;
+  }
+}
+function heroCell(scale) {
+  const h = proto.clone(true);
+  h.traverse(o => {
+    if (o.isMesh) {
+      o.material = cellMat;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.frustumCulled = false;
+    }
+  });
+  h.scale.setScalar(scale);
+  return h;
+}
+function auraFor(scale) {
+  const m = new THREE.Mesh(CELL_GEO, new THREE.MeshBasicMaterial({
+    color: 0xff3a52, transparent: true, opacity: 0.13, side: THREE.BackSide,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  }));
+  m.scale.setScalar(scale * 1.045);
+  return m;
+}
+
+/* ================= instanced crowds ================= */
+const dummy = new THREE.Object3D();
+function crowd(n) {
+  const im = new THREE.InstancedMesh(CELL_GEO, crowdMat, n);
+  im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  im.frustumCulled = false;
+  im.castShadow = false;
+  im.receiveShadow = false;
+  for (let i = 0; i < n; i++) {
+    const c = new THREE.Color().setHSL(0.985 + rnd(-0.012, 0.012), rnd(0.62, 0.9), rnd(0.28, 0.46));
+    im.setColorAt(i, c);
+    dummy.position.set(0, -999, 0); dummy.updateMatrix();
+    im.setMatrixAt(i, dummy.matrix);
+  }
+  if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  scene.add(im);
+  return im;
+}
+
+/* ---------- station A: marrow birth ---------- */
+const heroA = heroCell(1.6); heroA.position.set(0, 0, ST[0]); scene.add(heroA);
+const marrowCore = new THREE.PointLight(0xffb070, 260, 60, 2);
+marrowCore.position.set(0, -2.4, ST[0] - 1.5);
+scene.add(marrowCore);
+const marrowGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: DOT, color: 0xffb478, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.85 }));
+marrowGlow.scale.setScalar(13); marrowGlow.position.copy(marrowCore.position); scene.add(marrowGlow);
+const N_A = 46;
+const crowdA = crowd(N_A);
+const A = [];
+for (let i = 0; i < N_A; i++) {
+  A.push({
+    ph: rnd(0, 1), sp: rnd(0.13, 0.22), sc: rnd(0.09, 0.24),
+    dir: new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-0.8, 1)).normalize(),
+    rot: rnd(0, 6.283), rs: rnd(0.3, 1.0)
+  });
+}
+
+/* ---------- station B: flow along the vessel ---------- */
+const heroB = heroCell(1.15); heroB.position.set(1.1, 0.5, ST[1] + 2.0); scene.add(heroB);
+const N_B = 210;
+const crowdB = crowd(N_B);
+const B = [];
+for (let i = 0; i < N_B; i++) {
+  const ang = rnd(0, 6.283), rad = Math.pow(RND(), 0.62) * 5.6;
+  B.push({
+    x: Math.cos(ang) * rad, y: Math.sin(ang) * rad * 0.82,
+    z0: rnd(-16, 16), sp: rnd(5.0, 11.0), sc: rnd(0.10, 0.30),
+    rot: rnd(0, 6.283), rs: rnd(0.6, 2.2), tilt: rnd(-0.5, 0.5)
+  });
+}
+/* flow streaks */
+const STREAK_GEO = new THREE.CylinderGeometry(0.028, 0.028, 1, 6, 1, true);
+STREAK_GEO.rotateX(Math.PI / 2);
+const streakMat = new THREE.MeshBasicMaterial({ color: 0xff6f86, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false });
+const N_ST = 260;
+const streaks = new THREE.InstancedMesh(STREAK_GEO, streakMat, N_ST);
+streaks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+streaks.frustumCulled = false;
+scene.add(streaks);
+const SK = [];
+for (let i = 0; i < N_ST; i++) {
+  const ang = rnd(0, 6.283), rad = 0.9 + Math.pow(RND(), 0.6) * 12.5;
+  SK.push({ x: Math.cos(ang) * rad, y: Math.sin(ang) * rad, z0: rnd(-30, 30), sp: rnd(9, 22), len: rnd(1.6, 6.0) });
+}
+
+/* ---------- station C: macro inspection ---------- */
+const heroC = heroCell(1.72); heroC.position.set(0, 0, ST[2]); scene.add(heroC);
+const auraC = auraFor(1.72); auraC.position.copy(heroC.position); scene.add(auraC);
+const heroC2 = heroCell(0.62); heroC2.position.set(-3.4, -1.5, ST[2] - 4.5); heroC2.traverse(o => { if (o.isMesh) o.castShadow = false; }); scene.add(heroC2);
+const cortLight = new THREE.PointLight(0xff5064, 170, 44, 2);
+cortLight.position.set(-2.5, 2.6, ST[2] + 4.6);
+scene.add(cortLight);
+
+/* ---------- station D: spleen / liver recycling ---------- */
+const organG = lumpySphere(2.55, 4, 0.16);
+const organMat = new THREE.MeshPhysicalMaterial({
+  color: 0x4a0a16, roughness: 0.68, metalness: 0.02,
+  clearcoat: 0.35, clearcoatRoughness: 0.5,
+  emissive: new THREE.Color(0x7a1408), emissiveIntensity: 0.55,
+  envMapIntensity: ENV_I * 0.7
+});
+const organ = new THREE.Mesh(organG, organMat);
+organ.position.set(0, 0, ST[3]);
+organ.receiveShadow = true;
+scene.add(organ);
+const organ2 = new THREE.Mesh(lumpySphere(1.9, 3, 0.2), organMat.clone());
+organ2.material.color = new THREE.Color(0x5a0d12);
+organ2.position.set(2.9, -1.9, ST[3] - 2.2);
+scene.add(organ2);
+const organLight = new THREE.PointLight(0xffa24a, 220, 46, 2);
+organLight.position.set(0, 0.4, ST[3] + 2.2);
+scene.add(organLight);
+const N_D = 64;
+const crowdD = crowd(N_D);
+const D = [];
+for (let i = 0; i < N_D; i++) {
+  D.push({ ph: rnd(0, 1), sp: rnd(0.10, 0.17), rad: rnd(2.4, 5.2), y: rnd(-2.6, 2.6), sc: rnd(0.13, 0.30), rot: rnd(0, 6.283), rs: rnd(0.4, 1.4) });
+}
+/* iron sparks */
+const SPK_N = 260;
+const spkGeo = new THREE.BufferGeometry();
+const spkPos = new Float32Array(SPK_N * 3);
+spkGeo.setAttribute('position', new THREE.BufferAttribute(spkPos, 3));
+const spkMat = new THREE.PointsMaterial({ size: 0.19, map: DOT, color: 0xffc08a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, opacity: 0.95 });
+const sparks = new THREE.Points(spkGeo, spkMat);
+sparks.frustumCulled = false;
+scene.add(sparks);
+const SPK = [];
+for (let i = 0; i < SPK_N; i++) {
+  const a = rnd(0, 6.283), b = Math.acos(rnd(-1, 1));
+  SPK.push({
+    dx: Math.sin(b) * Math.cos(a), dy: Math.cos(b) * 0.8, dz: Math.sin(b) * Math.sin(a),
+    ph: rnd(0, 1), sp: rnd(0.25, 0.62), r: rnd(0.2, 3.0)
+  });
+}
+
+/* ---------- station E: renewal helix ---------- */
+const N_E = 74;
+const crowdE = crowd(N_E);
+const E = [];
+for (let i = 0; i < N_E; i++) {
+  E.push({ ph: i / N_E, rad: rnd(1.7, 2.8), h: rnd(5.0, 7.6), sc: rnd(0.12, 0.26), rot: rnd(0, 6.283), rs: rnd(0.5, 1.6) });
+}
+const ringGlow = new THREE.Mesh(
+  new THREE.TorusGeometry(2.7, 0.055, 8, 64),
+  new THREE.MeshBasicMaterial({ color: 0xff7d92, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+ringGlow.position.set(0, 0.4, ST[4]);
+ringGlow.rotation.x = Math.PI / 2;
+scene.add(ringGlow);
+const ringLight = new THREE.PointLight(0xff6b80, 150, 40, 2);
+ringLight.position.set(0, 0.4, ST[4] + 1.2);
+scene.add(ringLight);
+
+/* ---------- station F: heart ---------- */
+const heart = new THREE.Mesh(lumpySphere(2.9, 4, 0.12), new THREE.MeshPhysicalMaterial({
+  color: 0x8d0f1d, roughness: 0.42, metalness: 0.0,
+  clearcoat: 0.7, clearcoatRoughness: 0.22,
+  sheen: 0.5, sheenColor: new THREE.Color(0xff6a78),
+  emissive: new THREE.Color(0x4a0409), emissiveIntensity: 0.7,
+  envMapIntensity: ENV_I * 1.1
+}));
+heart.position.set(0, 0.2, ST[5]);
+heart.scale.set(1.0, 1.18, 0.92);
+heart.castShadow = true;
+scene.add(heart);
+const heartLight = new THREE.PointLight(0xff4055, 300, 60, 2);
+heartLight.position.set(0, 0.2, ST[5] + 3.4);
+scene.add(heartLight);
+const RINGS = [];
+for (let i = 0; i < 4; i++) {
+  const r = new THREE.Mesh(
+    new THREE.RingGeometry(0.92, 1.0, 64),
+    new THREE.MeshBasicMaterial({ color: 0xff8090, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+  );
+  r.position.set(0, 0.2, ST[5] + 0.6);
+  scene.add(r);
+  RINGS.push(r);
+}
+const N_F = 90;
+const crowdF = crowd(N_F);
+const F = [];
+for (let i = 0; i < N_F; i++) {
+  const a = rnd(0, 6.283), rad = rnd(3.6, 7.4);
+  F.push({ a, rad, y: rnd(-3.2, 3.6), sc: rnd(0.10, 0.26), rot: rnd(0, 6.283), rs: rnd(0.4, 1.6), sp: rnd(-0.30, -0.14) });
+}
+
+/* ---------- station G: wide swarm ---------- */
+const N_G = 240;
+const crowdG = crowd(N_G);
+const G = [];
+for (let i = 0; i < N_G; i++) {
+  G.push({
+    x: rnd(-9, 9), y: rnd(-9, 9), z: rnd(-18, -4), sc: rnd(0.10, 0.30),
+    rot: rnd(0, 6.283), rs: rnd(0.3, 1.2), rise: rnd(0.25, 0.9), ph: rnd(0, 6.283)
+  });
+}
+
+/* ---------- global plasma particles ---------- */
+const PL_N = 1300;
+const plGeo = new THREE.BufferGeometry();
+const plPos = new Float32Array(PL_N * 3);
+plGeo.setAttribute('position', new THREE.BufferAttribute(plPos, 3));
+const plMat = new THREE.PointsMaterial({ size: 0.13, map: DOT, color: 0xff8fa0, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, opacity: 0.55 });
+const plasma = new THREE.Points(plGeo, plMat);
+plasma.frustumCulled = false;
+scene.add(plasma);
+const PL = [];
+for (let i = 0; i < PL_N; i++) {
+  const a = rnd(0, 6.283), rad = Math.pow(RND(), 0.55) * 13.5;
+  PL.push({ x: Math.cos(a) * rad, y: Math.sin(a) * rad, z0: rnd(TUBE_Z1, TUBE_Z0), sp: rnd(0.3, 1.6), sz: rnd(0.5, 1.6) });
+}
+
+/* ---------- background bokeh ---------- */
+const BOKEH_N = 34;
+for (let i = 0; i < BOKEH_N; i++) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: BOKEH, color: new THREE.Color(0xff7f96), transparent: true, depthWrite: false,
+    blending: THREE.AdditiveBlending, opacity: rnd(0.10, 0.26), fog: true
+  }));
+  const a = rnd(0, 6.283), rad = rnd(6, 14);
+  sp.position.set(Math.cos(a) * rad, Math.sin(a) * rad, rnd(TUBE_Z1, TUBE_Z0));
+  sp.scale.setScalar(rnd(3.5, 9.0));
+  scene.add(sp);
+}
+
+/* ================= post ================= */
+let composer = null, bloom = null, composerBroken = false;
+try {
+  composer = new EffectComposer(renderer);
+  composer.setPixelRatio(1);
+  composer.setSize(W, H);
+  composer.addPass(new RenderPass(scene, cam));
+  bloom = new UnrealBloomPass(new THREE.Vector2(W * 0.5, H * 0.5), 0.52, 0.85, 0.72);
+  composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  console.log('POST: bloom + ACES + output');
+} catch (e) {
+  console.log('POST: plain render — ' + e.message);
+  composer = null;
+}
+
+/* ================= camera choreography ================= */
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const KEYS = [
+  { t: 0.00, p: V(0, 1.9, 56.0), q: V(0, 0, ST[0]), f: 41 },   // establish
+  { t: 0.40, p: V(0, 1.7, 52.5), q: V(0, 0, ST[0]), f: 40 },
+  { t: 6.90, p: V(0.5, 0.55, 45.0), q: V(0, -0.1, ST[0]), f: 37 }, // push-in on the newborn cell
+  { t: 10.00, p: V(-0.9, 1.3, 15.0), q: V(0, 0, ST[1]), f: 44 },   // fly down the vessel
+  { t: 16.80, p: V(2.6, 2.6, 8.2), q: V(-0.4, -0.8, ST[1] - 2), f: 47 },
+  { t: 20.30, p: V(2.4, 1.1, -20.0), q: V(0, 0, ST[2]), f: 41 },   // macro arrive
+  { t: 25.20, p: V(1.9, 0.7, -22.0), q: V(0, 0, ST[2] - 0.2), f: 35 },  // macro push-in
+  { t: 27.10, p: V(-2.3, 1.7, -52.0), q: V(0, -0.2, ST[3]), f: 41 },
+  { t: 30.90, p: V(-2.2, 1.3, -54.4), q: V(0, -0.4, ST[3]), f: 38 },
+  { t: 33.10, p: V(0, 2.3, -84.0), q: V(0, 0.6, ST[4]), f: 43 },
+  { t: 36.20, p: V(0.4, 3.0, -86.0), q: V(0, 0.8, ST[4]), f: 42 },
+  { t: 38.10, p: V(0, 1.9, -113.6), q: V(0, 0.3, ST[5]), f: 41 },
+  { t: 41.60, p: V(0, 0.5, -117.4), q: V(0, 0.4, ST[5]), f: 38 },
+  { t: 43.90, p: V(0, 2.0, -141.5), q: V(0, 0, ST[6]), f: 45 },
+  { t: 47.15, p: V(0, 0.2, -149.0), q: V(0, 0, ST[6]), f: 44 }
+];
+const camP = new THREE.Vector3(), camQ = new THREE.Vector3();
+let camFov = 40;
+function updateCamera(t) {
+  let i = 0;
+  while (i < KEYS.length - 2 && t >= KEYS[i + 1].t) i++;
+  const a = KEYS[i], b = KEYS[i + 1];
+  const u = smoother((t - a.t) / Math.max(0.0001, b.t - a.t));
+  camP.lerpVectors(a.p, b.p, u);
+  camQ.lerpVectors(a.q, b.q, u);
+  camFov = lerp(a.f, b.f, u);
+  /* faint handheld life */
+  const hh = 0.055;
+  camP.x += Math.sin(t * 0.83) * hh + Math.sin(t * 2.11) * hh * 0.4;
+  camP.y += Math.cos(t * 0.71) * hh + Math.sin(t * 1.77) * hh * 0.35;
+  camQ.x += Math.sin(t * 0.52 + 1.2) * hh * 1.4;
+  camQ.y += Math.cos(t * 0.61 + 0.4) * hh * 1.2;
+  /* breathing focus */
+  cam.fov = camFov + Math.sin(t * 1.1) * 0.25;
+  cam.updateProjectionMatrix();
+  cam.position.copy(camP);
+  cam.lookAt(camQ);
+  /* keep the shadow frustum around what we look at */
+  key.position.copy(camQ).add(new THREE.Vector3(11, 16, 13));
+  key.target.position.copy(camQ);
+  key.target.updateMatrixWorld();
+}
+
+/* ================= scene animation ================= */
+function beatIndex(t) { let si = 0; for (let i = 0; i < 7; i++) if (t >= S[i]) si = i; return si; }
+
+function updateScene(t) {
+  /* ---- A: marrow, cells being born ---- */
+  heroA.rotation.set(Math.sin(t * 0.5) * 0.18, t * 0.42, Math.cos(t * 0.37) * 0.12);
+  const pulseA = 1 + 0.045 * Math.sin(t * 3.6);
+  heroA.scale.setScalar(1.6 * pulseA);
+  marrowCore.intensity = 240 + 90 * Math.sin(t * 3.3);
+  marrowGlow.material.opacity = 0.62 + 0.22 * Math.sin(t * 2.4);
+  marrowGlow.scale.setScalar(12.4 + 1.1 * Math.sin(t * 2.0));
+  for (let i = 0; i < N_A; i++) {
+    const a = A[i];
+    const q = (t * a.sp + a.ph) % 1;
+    const grow = smoothstep(Math.min(1, q / 0.35));
+    const fade = 1 - smoothstep(Math.max(0, (q - 0.72) / 0.28));
+    const s = a.sc * grow * (0.55 + 0.45 * fade);
+    const r = 1.0 + 6.4 * smoothstep(q);
+    dummy.position.set(
+      a.dir.x * r + Math.sin(t * 0.8 + a.ph * 9) * 0.25,
+      a.dir.y * r * 0.9 + Math.cos(t * 0.7 + a.ph * 7) * 0.25,
+      ST[0] + a.dir.z * r * 0.9
+    );
+    dummy.rotation.set(a.rot + t * 0.9, a.rot * 1.7 + t * a.rs, a.rot * 0.6 + t * 0.5);
+    dummy.scale.setScalar(Math.max(0.0001, s));
+    dummy.updateMatrix();
+    crowdA.setMatrixAt(i, dummy.matrix);
+  }
+  crowdA.instanceMatrix.needsUpdate = true;
+
+  /* ---- B: streaming through the vessel ---- */
+  heroB.rotation.set(Math.sin(t * 0.6) * 0.2 + 0.15, t * 0.55, 0.1);
+  heroB.position.set(1.1 + Math.sin(t * 0.9) * 0.25, 0.5 + Math.cos(t * 0.75) * 0.2, ST[1] + 2.0 - (t - S[1]) * 0.55);
+  const spanB = 34;
+  for (let i = 0; i < N_B; i++) {
+    const b = B[i];
+    let z = b.z0 + t * b.sp;
+    z = ((z + spanB * 0.5) % spanB + spanB) % spanB - spanB * 0.5;
+    dummy.position.set(b.x + Math.sin(t * 0.6 + i) * 0.22, b.y + Math.cos(t * 0.5 + i * 0.7) * 0.22, ST[1] + z);
+    dummy.rotation.set(b.tilt + t * 0.9, b.rot + t * b.rs, Math.sin(t * 0.7 + i) * 0.6);
+    dummy.scale.setScalar(b.sc);
+    dummy.updateMatrix();
+    crowdB.setMatrixAt(i, dummy.matrix);
+  }
+  crowdB.instanceMatrix.needsUpdate = true;
+
+  for (let i = 0; i < N_ST; i++) {
+    const k = SK[i];
+    let z = k.z0 + t * k.sp;
+    z = ((z + 30) % 60 + 60) % 60 - 30;
+    dummy.position.set(k.x, k.y, ST[1] + z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, k.len);
+    dummy.updateMatrix();
+    streaks.setMatrixAt(i, dummy.matrix);
+  }
+  streaks.instanceMatrix.needsUpdate = true;
+
+  /* ---- C: the disc itself (macro) ---- */
+  const ltC = Math.max(0, t - S[2]);
+  heroC.rotation.set(1.15 - 0.55 * smoothstep(ltC / 2.6), ltC * 0.52, 0.25 + 0.22 * Math.sin(ltC * 0.8));
+  const flex = 1 - 0.10 * Math.max(0, Math.sin(ltC * 2.3));
+  heroC.scale.set(1.72 * flex, 1.72 * flex, 1.72 / Math.max(0.6, flex));
+  auraC.rotation.copy(heroC.rotation);
+  auraC.scale.setScalar(1.72 * 1.05);
+  auraC.material.opacity = 0.10 + 0.05 * Math.sin(ltC * 2.0);
+  heroC2.rotation.set(0.5, -t * 0.4, 0.2);
+  cortLight.intensity = 150 + 40 * Math.sin(t * 2.2);
+
+  /* ---- D: recycling ---- */
+  organ.rotation.y = t * 0.13;
+  organ.rotation.x = Math.sin(t * 0.3) * 0.08;
+  organ2.rotation.y = -t * 0.18;
+  organLight.intensity = 200 + 60 * Math.sin(t * 1.7);
+  for (let i = 0; i < N_D; i++) {
+    const d = D[i];
+    const q = (t * d.sp + d.ph) % 1;
+    const ang = q * 3.4 + d.ph * 6.283;
+    const r = d.rad * (1 - smoothstep(q) * 0.86);
+    dummy.position.set(
+      Math.cos(ang) * r,
+      d.y * (1 - smoothstep(q) * 0.7) + Math.sin(ang * 1.3) * 0.4,
+      ST[3] + Math.sin(ang) * r * 0.75
+    );
+    dummy.rotation.set(d.rot + t, d.rot * 1.4 + t * d.rs, ang * 0.5);
+    dummy.scale.setScalar(Math.max(0.0001, d.sc * (1 - smoothstep(q) * 0.92)));
+    dummy.updateMatrix();
+    crowdD.setMatrixAt(i, dummy.matrix);
+  }
+  crowdD.instanceMatrix.needsUpdate = true;
+  for (let i = 0; i < SPK_N; i++) {
+    const s = SPK[i];
+    const q = (t * s.sp + s.ph) % 1;
+    const r = s.r + q * 5.2;
+    spkPos[i * 3 + 0] = s.dx * r;
+    spkPos[i * 3 + 1] = s.dy * r * 0.8 + q * 1.4;
+    spkPos[i * 3 + 2] = ST[3] + s.dz * r * 0.8;
+  }
+  spkGeo.attributes.position.needsUpdate = true;
+  spkMat.opacity = 0.55 + 0.4 * Math.sin(t * 2.6);
+
+  /* ---- E: renewal helix ---- */
+  ringGlow.material.opacity = 0.34 + 0.18 * Math.sin(t * 2.2);
+  ringGlow.rotation.z = t * 0.3;
+  ringLight.intensity = 130 + 50 * Math.sin(t * 2.2);
+  for (let i = 0; i < N_E; i++) {
+    const e = E[i];
+    const q = (t * 0.16 + e.ph) % 1;
+    const ang = q * 6.283 * 1.35 + e.ph * 2.2;
+    const y = (q - 0.5) * e.h * -1;
+    dummy.position.set(Math.cos(ang) * e.rad, y + 0.4, ST[4] + Math.sin(ang) * e.rad);
+    dummy.rotation.set(e.rot + t * 0.8, ang, e.rot * 0.5 + t * e.rs);
+    const fade = Math.min(1, Math.sin(Math.PI * clamp(q, 0.02, 0.98)) * 1.35);
+    dummy.scale.setScalar(Math.max(0.0001, e.sc * (0.35 + 0.65 * fade)));
+    dummy.updateMatrix();
+    crowdE.setMatrixAt(i, dummy.matrix);
+  }
+  crowdE.instanceMatrix.needsUpdate = true;
+
+  /* ---- F: heart, never stopping ---- */
+  const beat = t * 1.15;
+  const ph = beat % 1;
+  const bump = Math.exp(-Math.pow((ph - 0.12) / 0.10, 2)) + 0.55 * Math.exp(-Math.pow((ph - 0.34) / 0.13, 2));
+  const hs = 1 + 0.085 * bump;
+  heart.scale.set(hs, 1.18 * hs, 0.92 * hs);
+  heart.rotation.y = t * 0.16;
+  heartLight.intensity = 240 + 220 * bump;
+  for (let i = 0; i < 4; i++) {
+    const r = RINGS[i];
+    const q = (beat * 0.5 + i / 4) % 1;
+    const sc = 1 + q * 5.4;
+    r.scale.setScalar(sc);
+    r.material.opacity = 0.34 * (1 - q) * (0.5 + 0.5 * bump);
+  }
+  for (let i = 0; i < N_F; i++) {
+    const f = F[i];
+    const ang = f.a + t * f.sp;
+    dummy.position.set(Math.cos(ang) * f.rad, f.y + Math.sin(t * 0.7 + i) * 0.3, ST[5] + Math.sin(ang) * f.rad * 0.85);
+    dummy.rotation.set(f.rot + t * 1.1, ang, f.rot * 0.4 + t * f.rs);
+    dummy.scale.setScalar(f.sc);
+    dummy.updateMatrix();
+    crowdF.setMatrixAt(i, dummy.matrix);
+  }
+  crowdF.instanceMatrix.needsUpdate = true;
+
+  /* ---- G: wide swarm, life being made ---- */
+  for (let i = 0; i < N_G; i++) {
+    const g = G[i];
+    const y = ((g.y + t * g.rise + 9) % 18 + 18) % 18 - 9;
+    dummy.position.set(g.x + Math.sin(t * 0.5 + g.ph) * 0.7, y, ST[6] + g.z + Math.cos(t * 0.4 + g.ph) * 0.6);
+    dummy.rotation.set(g.rot + t * 0.7, g.rot * 1.5 + t * g.rs, Math.sin(t * 0.6 + g.ph) * 0.5);
+    dummy.scale.setScalar(g.sc);
+    dummy.updateMatrix();
+    crowdG.setMatrixAt(i, dummy.matrix);
+  }
+  crowdG.instanceMatrix.needsUpdate = true;
+
+  /* ---- plasma motes ---- */
+  for (let i = 0; i < PL_N; i++) {
+    const p = PL[i];
+    let z = p.z0 + t * p.sp;
+    z = ((z - TUBE_Z1) % (TUBE_Z0 - TUBE_Z1) + (TUBE_Z0 - TUBE_Z1)) % (TUBE_Z0 - TUBE_Z1) + TUBE_Z1;
+    plPos[i * 3 + 0] = p.x + Math.sin(t * 0.35 + i) * 0.5;
+    plPos[i * 3 + 1] = p.y + Math.cos(t * 0.3 + i * 0.6) * 0.5;
+    plPos[i * 3 + 2] = z;
+  }
+  plGeo.attributes.position.needsUpdate = true;
+}
+
+/* ================= 2D: fonts, layout, drawing ================= */
+const FONT_FAMILY = '"Amiri","Noto Naskh Arabic","Noto Sans Arabic","DejaVu Sans",serif';
+const FS = {
+  title: '700 88px ' + FONT_FAMILY,
+  title2: '700 74px ' + FONT_FAMILY,
+  num: '700 84px ' + FONT_FAMILY,
+  cap: '700 58px ' + FONT_FAMILY
+};
+let fontInfo = 'unknown';
+
+function wrapText(text, maxW, font) {
+  ctx.font = font;
+  const words = text.split(/\s+/);
+  const lines = []; let cur = '';
+  for (const w of words) {
+    const test = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && cur) { lines.push(cur); cur = w; }
+    else cur = test;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function fitCaption(text, maxW, maxLines) {
+  for (const px of [58, 55, 52, 49, 46, 43]) {
+    const font = '700 ' + px + 'px ' + FONT_FAMILY;
+    const lines = wrapText(text, maxW, font);
+    if (lines.length <= maxLines) return { lines, font, px };
+  }
+  const font = '700 43px ' + FONT_FAMILY;
+  return { lines: wrapText(text, maxW, font), font, px: 43 };
+}
+
+/* soft background */
+function paintBackdrop() {
+  const g = ctx.createRadialGradient(W * 0.5, H * 0.44, 40, W * 0.5, H * 0.5, W * 0.95);
+  g.addColorStop(0, '#1d0710');
+  g.addColorStop(0.55, '#100309');
+  g.addColorStop(1, '#050103');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+/* fake depth of field: blurred bands top/bottom, sharp middle */
+const DEF_W = 270, DEF_H = 480;
+const blurC = document.createElement('canvas'); blurC.width = DEF_W; blurC.height = DEF_H;
+const bctx = blurC.getContext('2d');
+const maskC = document.createElement('canvas'); maskC.width = DEF_W; maskC.height = DEF_H;
+const mctx = maskC.getContext('2d');
+let maskReady = false;
+function buildMask() {
+  mctx.clearRect(0, 0, DEF_W, DEF_H);
+  const top = DEF_H * 0.30, bot = DEF_H * 0.68;
+  const g1 = mctx.createLinearGradient(0, 0, 0, top);
+  g1.addColorStop(0, 'rgba(0,0,0,1)'); g1.addColorStop(0.55, 'rgba(0,0,0,0.55)'); g1.addColorStop(1, 'rgba(0,0,0,0)');
+  mctx.fillStyle = g1; mctx.fillRect(0, 0, DEF_W, top);
+  const g2 = mctx.createLinearGradient(0, bot, 0, DEF_H);
+  g2.addColorStop(0, 'rgba(0,0,0,0)'); g2.addColorStop(0.45, 'rgba(0,0,0,0.6)'); g2.addColorStop(1, 'rgba(0,0,0,1)');
+  mctx.fillStyle = g2; mctx.fillRect(0, bot, DEF_W, DEF_H - bot);
+  maskReady = true;
+}
+function drawDefocus() {
+  if (!maskReady) return;
+  bctx.setTransform(1, 0, 0, 1, 0, 0);
+  bctx.globalCompositeOperation = 'source-over';
+  bctx.clearRect(0, 0, DEF_W, DEF_H);
+  bctx.filter = 'blur(2.6px)';
+  bctx.drawImage(glc, 0, 0, DEF_W, DEF_H);
+  bctx.filter = 'none';
+  bctx.globalCompositeOperation = 'destination-in';
+  bctx.drawImage(maskC, 0, 0);
+  bctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 0.92;
+  ctx.drawImage(blurC, 0, 0, W, H);
+  ctx.globalAlpha = 1;
+}
+
+/* grain */
+const grainC = document.createElement('canvas'); grainC.width = grainC.height = 180;
+{
+  const g = grainC.getContext('2d');
+  const id = g.createImageData(180, 180);
+  for (let i = 0; i < id.data.length; i += 4) {
+    const v = 90 + Math.random() * 165;
+    id.data[i] = id.data[i + 1] = id.data[i + 2] = v;
+    id.data[i + 3] = 255;
+  }
+  g.putImageData(id, 0, 0);
+}
+const grainPat = ctx.createPattern(grainC, 'repeat');
+
+function drawGrade(t) {
+  /* vignette */
+  const v = ctx.createRadialGradient(W * 0.5, H * 0.46, W * 0.25, W * 0.5, H * 0.5, W * 0.92);
+  v.addColorStop(0, 'rgba(255,255,255,0)');
+  v.addColorStop(0.62, 'rgba(255,255,255,0)');
+  v.addColorStop(1, 'rgba(10,2,6,0.85)');
+  ctx.fillStyle = v;
+  ctx.fillRect(0, 0, W, H);
+  /* warm top / bottom scrims for text legs */
+  const sc = ctx.createLinearGradient(0, 0, 0, 460);
+  sc.addColorStop(0, 'rgba(8,1,4,0.62)'); sc.addColorStop(1, 'rgba(8,1,4,0)');
+  ctx.fillStyle = sc; ctx.fillRect(0, 0, W, 460);
+  const sb = ctx.createLinearGradient(0, H - 620, 0, H);
+  sb.addColorStop(0, 'rgba(8,1,4,0)'); sb.addColorStop(1, 'rgba(8,1,4,0.78)');
+  ctx.fillStyle = sb; ctx.fillRect(0, H - 620, W, 620);
+  /* grain */
+  if (grainPat) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.globalAlpha = 0.045;
+    const ox = (t * 37) % 180, oy = (t * 61) % 180;
+    ctx.translate(-ox, -oy);
+    ctx.fillStyle = grainPat;
+    ctx.fillRect(0, 0, W + 180, H + 180);
+    ctx.restore();
+  }
+  /* beat change light bleed */
+  let edge = 1e9;
+  for (let i = 1; i < 7; i++) edge = Math.min(edge, Math.abs(t - S[i]));
+  const fb = clamp(1 - edge / 0.30, 0, 1);
+  if (fb > 0) {
+    const a = 0.20 * fb * fb;
+    const g = ctx.createRadialGradient(W * 0.5, H * 0.48, 0, W * 0.5, H * 0.5, W * 0.8);
+    g.addColorStop(0, 'rgba(255,190,200,' + a.toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(255,120,150,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function roundedRect(x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function glowText(text, x, y, font, fill, glowCol, glowBlur) {
+  ctx.font = font;
+  ctx.save();
+  ctx.shadowColor = glowCol;
+  ctx.shadowBlur = glowBlur;
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
+  ctx.shadowBlur = glowBlur * 0.45;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+function drawText(t) {
+  const si = beatIndex(t);
+  const lt = t - S[si];
+
+  /* ---------- top title ---------- */
+  if (si === 0) {
+    const a = smoothstep(lt / 0.85);
+    const dy = (1 - a) * 26;
+    ctx.globalAlpha = a;
+    glowText(TITLE_START, W / 2, 168 + dy, FS.title, '#ffd9a0', 'rgba(255,120,90,0.85)', 26);
+    ctx.globalAlpha = 1;
+  }
+  if (si === 6) {
+    const a = smoothstep((t - (S[6] + 0.25)) / 0.9);
+    if (a > 0.001) {
+      ctx.globalAlpha = a;
+      glowText(TITLE_END, W / 2, 168, FS.title2, '#ffd9a0', 'rgba(255,120,90,0.85)', 26);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* ---------- big number overlays ---------- */
+  let numTxt = null;
+  if (si === 1) numTxt = { txt: NUM_A, a: smoothstep((t - (S[1] + 0.55)) / 0.9) * (1 - smoothstep((t - (S[1] + 9.0)) / 0.7)) };
+  if (si === 5) numTxt = { txt: NUM_B, a: smoothstep((t - (S[5] + 0.45)) / 0.9) * (1 - smoothstep((t - (S[5] + 4.9)) / 0.7)) };
+  if (numTxt && numTxt.a > 0.002) {
+    ctx.globalAlpha = numTxt.a;
+    const y = si === 1 ? 300 : 292;
+    glowText(numTxt.txt, W / 2, y, FS.num, '#ffe1ac', 'rgba(255,140,80,0.9)', 30);
+    ctx.globalAlpha = 1;
+  }
+
+  /* ---------- caption ---------- */
+  const maxW = W - 190;
+  const fit = fitCaption(CAP[si], maxW, 3);
+  const lh = Math.round(fit.px * 1.62);
+  const padY = Math.round(fit.px * 0.72);
+  const padX = 46;
+  let widest = 0;
+  ctx.font = fit.font;
+  for (const ln of fit.lines) widest = Math.max(widest, ctx.measureText(ln).width);
+  const boxW = Math.min(W - 80, Math.max(430, widest + padX * 2));
+  const boxH = fit.lines.length * lh + padY * 2;
+  const boxX = (W - boxW) / 2;
+  const boxY = H - 168 - boxH;
+
+  const inA = smoothstep(lt / 0.40);
+  const rise = (1 - inA) * 16;
+  ctx.globalAlpha = inA;
+  ctx.save();
+  ctx.translate(0, rise);
+
+  /* plate */
+  const pg = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
+  pg.addColorStop(0, 'rgba(12,2,7,0.72)');
+  pg.addColorStop(1, 'rgba(24,4,10,0.58)');
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 26;
+  ctx.fillStyle = pg;
+  roundedRect(boxX, boxY, boxW, boxH, 26);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(255,150,160,0.22)';
+  ctx.lineWidth = 2;
+  roundedRect(boxX, boxY, boxW, boxH, 26);
+  ctx.stroke();
+
+  /* gold accent line */
+  const accA = smoothstep((lt - 0.05) / 0.55);
+  const accW = (boxW - 120) * accA;
+  const ag = ctx.createLinearGradient(W / 2 - accW / 2, 0, W / 2 + accW / 2, 0);
+  ag.addColorStop(0, 'rgba(255,170,120,0)');
+  ag.addColorStop(0.5, 'rgba(255,205,150,0.85)');
+  ag.addColorStop(1, 'rgba(255,170,120,0)');
+  ctx.fillStyle = ag;
+  ctx.fillRect(W / 2 - accW / 2, boxY + 12, accW, 3);
+
+  /* text */
+  ctx.font = fit.font;
+  ctx.fillStyle = '#fff7f2';
+  ctx.shadowColor = 'rgba(0,0,0,0.75)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 2;
+  fit.lines.forEach((ln, i) => {
+    ctx.fillText(ln, W / 2, boxY + padY + lh * (i + 0.78));
+  });
+  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.restore();
+  ctx.globalAlpha = 1;
+
+  /* ---------- progress ---------- */
+  const px0 = 62, pw = W - 124, py = H - 92;
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  roundedRect(px0, py, pw, 7, 4); ctx.fill();
+  const p = clamp(t / DUR, 0, 1);
+  const gg = ctx.createLinearGradient(px0, 0, px0 + pw, 0);
+  gg.addColorStop(0, '#ff5d73'); gg.addColorStop(1, '#ffb37a');
+  ctx.fillStyle = gg;
+  roundedRect(px0, py, Math.max(8, pw * p), 7, 4); ctx.fill();
+}
+
+/* ================= frame ================= */
+function draw(t) {
+  t = clamp(t, 0, DUR - 0.0001);
+  updateCamera(t);
+  updateScene(t);
+  if (composer && !composerBroken) {
+    try { composer.render(); }
+    catch (e) { composerBroken = true; console.log('POST: disabled at runtime — ' + e.message); renderer.render(scene, cam); }
+  } else {
+    renderer.render(scene, cam);
+  }
+
+  paintBackdrop();
+  ctx.drawImage(glc, 0, 0);
+  drawDefocus();
+  drawGrade(t);
+  drawText(t);
+}
+
+/* ================= text probe (QA) ================= */
+window.textProbe = function () {
+  const c = document.createElement('canvas');
+  c.width = 1080; c.height = 1920;
+  const g = c.getContext('2d');
+  g.fillStyle = '#06010a'; g.fillRect(0, 0, 1080, 1920);
+  g.direction = 'rtl'; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  g.fillStyle = '#ffd9a0';
+  g.font = FS.title; g.fillText(TITLE_START, 540, 110);
+  g.font = FS.title2; g.fillText(TITLE_END, 540, 200);
+  g.font = FS.num; g.fillText(NUM_A, 540, 300);
+  g.fillText(NUM_B, 540, 396);
+  g.fillStyle = '#ffffff';
+  g.textAlign = 'right';
+  let y = 500;
+  for (let i = 0; i < CAP.length; i++) {
+    const fit = fitCaption(CAP[i], 940, 3);
+    g.font = fit.font;
+    for (const ln of fit.lines) { g.fillText(ln, 1000, y); y += Math.round(fit.px * 1.55); }
+    y += 26;
+  }
+  return c.toDataURL('image/png');
+};
+
+/* ================= boot ================= */
+proto = await loadProto();
+
+try {
+  const specs = ['700 88px "Amiri"', '700 58px "Amiri"', '400 40px "Amiri"', '700 58px "Noto Naskh Arabic"'];
+  const loadAll = (async () => {
+    for (const s of specs) { try { await document.fonts.load(s, 'الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ'); } catch (e) { } }
+    await document.fonts.ready;
+  })();
+  await Promise.race([loadAll, new Promise(r => setTimeout(r, 9000))]);
+  const amiri = document.fonts.check('700 58px "Amiri"');
+  const naskh = document.fonts.check('700 58px "Noto Naskh Arabic"');
+  fontInfo = 'amiri=' + amiri + ' naskh=' + naskh;
+} catch (e) { fontInfo = 'fonts-error: ' + e.message; }
+console.log('FONTS: ' + fontInfo);
+
+buildMask();
+/* warm up: compile shaders once at t=0 */
 draw(0);
-window.seek=draw; window.DUR=DUR; window.READY=true;
+draw(1.0);
+draw(0);
+
+window.QAINFO = {
+  fonts: fontInfo,
+  env: envOK,
+  bloom: !!bloom,
+  webgl: (() => { try { const gl = renderer.getContext(); const d = gl.getExtension('WEBGL_debug_renderer_info'); return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'webgl'; } catch (e) { return 'n/a'; } })(),
+  captionFits: CAP.map((c, i) => { const f = fitCaption(c, W - 190, 3); return { beat: i + 1, px: f.px, lines: f.lines.length }; })
+};
+window.DUR = DUR;
+window.seek = draw;
+window.READY = true;
 </script>
 </body>
 </html>
