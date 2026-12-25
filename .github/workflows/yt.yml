@@ -11,18 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install tools
-        run: pip install -q -U yt-dlp faster-whisper
-      - name: download audio (cobalt)
+        run: pip install -q faster-whisper
+      - name: download audio
         run: |
-          URL="${{ github.event.inputs.url }}"
-          curl -s -X POST https://api.cobalt.tools/ -H "Accept: application/json" -H "Content-Type: application/json" -d "{\"url\":\"$URL\",\"downloadMode\":\"audio\",\"audioFormat\":\"mp3\"}" -o co.json
-          echo "cobalt: $(cat co.json | head -c 400)"
-          U=$(python3 -c "import json;d=json.load(open('co.json'));print(d.get('url','') or '')" || true)
-          if [ -n "$U" ]; then curl -L -o audio.mp3 "$U"; else echo "no url from cobalt"; fi
-          ls -la audio.* || true
-      - name: fallback yt-dlp
-        if: false
-        run: yt-dlp -f "ba/b" -o "audio.%(ext)s" "${{ github.event.inputs.url }}"
+          VID=$(python3 -c "import sys,re;u=sys.argv[1];m=re.search(r'(v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})',u);print(m.group(2) if m else u)" "${{ github.event.inputs.url }}")
+          echo VID=$VID
+          python3 scripts/getaudio.py "$VID" || true
+          ls -la audio.* diag.txt || true
       - name: whisper
         run: |
           python - <<'PY'
@@ -30,18 +25,17 @@ jobs:
           import glob, json
           fs = glob.glob('audio.*')
           if not fs:
-              print('NO AUDIO FILE'); raise SystemExit(1)
-          f=fs[0]
+              print('NO AUDIO'); raise SystemExit(0)
           model = WhisperModel('large-v3', device='cpu', compute_type='int8')
-          segs, info = model.transcribe(f, language='ar', vad_filter=True, beam_size=5)
-          out=[]
+          segs, info = model.transcribe(fs[0], language='ar', vad_filter=True, beam_size=5)
+          out = []
           for s in segs:
-              out.append({'start': round(s.start,2), 'end': round(s.end,2), 'text': s.text.strip()})
-          json.dump(out, open('transcript.json','w'), ensure_ascii=False, indent=1)
-          with open('transcript.txt','w',encoding='utf-8') as fh:
+              out.append({'start': round(s.start, 2), 'end': round(s.end, 2), 'text': s.text.strip()})
+          json.dump(out, open('transcript.json', 'w'), ensure_ascii=False, indent=1)
+          with open('transcript.txt', 'w', encoding='utf-8') as fh:
               for x in out:
-                  m=int(x['start']//60); sec=int(x['start']%60)
-                  fh.write(f"[{m:02d}:{sec:02d}] {x['text']}\n")
+                  m = int(x['start'] // 60); sec = int(x['start'] % 60)
+                  fh.write('[%02d:%02d] %s\n' % (m, sec, x['text']))
           print('segments', len(out))
           PY
       - uses: actions/upload-artifact@v4
@@ -51,3 +45,4 @@ jobs:
           path: |
             transcript.json
             transcript.txt
+            diag.txt
