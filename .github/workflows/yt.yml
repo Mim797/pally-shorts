@@ -11,9 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install tools
-        run: pip install -q yt-dlp faster-whisper
+        run: pip install -q -U yt-dlp faster-whisper
       - name: download audio
-        run: yt-dlp -f "ba/b" -o "audio.%(ext)s" "${{ github.event.inputs.url }}"
+        run: |
+          URL="${{ github.event.inputs.url }}"
+          yt-dlp -v -f "ba/b" --extractor-args "youtube:player_client=tv,web_safari,android_vr" -o "audio.%(ext)s" "$URL" && exit 0
+          yt-dlp -v -f "ba/b" --extractor-args "youtube:player_client=android_vr,ios" -o "audio.%(ext)s" "$URL" && exit 0
+          yt-dlp -v -f "ba/b" -o "audio.%(ext)s" "$URL"
       - name: whisper
         run: |
           python - <<'PY'
