@@ -942,12 +942,14 @@ def main():
     log("== tts timeline ==")
     timeline, total_dur = asyncio.run(build_timeline(narrator, poem_voice))
     log(f"[timeline] total {total_dur:.2f}s items={len(timeline)}")
-    if total_dur > 236.0:
-        log(f"[timeline] {total_dur:.1f}s > 236s → إعادة تسجيل أسرع قليلاً")
-        fast = "+6%"
-        timeline, total_dur = asyncio.run(build_timeline(narrator, poem_voice,
-                                                         say_rate=fast, poem_rate="-6%"))
-        log(f"[timeline] re-voiced total {total_dur:.2f}s")
+    if total_dur > 234.0:
+        for fast in ("+6%", "+10%", "+15%", "+20%"):
+            log(f"[timeline] {total_dur:.1f}s > 234s → إعادة تسجيل أسرع قليلاً ({fast})")
+            timeline, total_dur = asyncio.run(build_timeline(narrator, poem_voice,
+                                                             say_rate=fast, poem_rate="-6%"))
+            log(f"[timeline] re-voiced total {total_dur:.2f}s")
+            if total_dur <= 234.0:
+                break
     log("== audio mix ==")
     wav = build_audio(timeline, total_dur)
     log("== ass ==")
@@ -971,7 +973,7 @@ def main():
         "size_mb": round(out_mp4.stat().st_size / 1e6, 2),
         "master_mb": round(master.stat().st_size / 1e6, 2),
         "voices": vinfo,
-        "caption_font": {"family": cap.family, "file": str(cap.path) if cap.path else None,
+        "caption_font": {"family": cap.family, "file": str(cap.fm.path) if cap.fm.path else None,
                          "base_fs": round(cap.base_fs, 1), "kx": cap.kx, "ky": cap.ky},
         "shots": [{"img": s["img"], "dur": round(s["dur"], 2)} for s in shots],
         "images": {k: {"file": v[1], "ok": True} for k, v in got.items()},
