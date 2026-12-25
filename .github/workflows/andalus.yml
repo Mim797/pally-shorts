@@ -1,0 +1,65 @@
+name: andalus-film
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'optional note'
+        required: false
+        default: ''
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: System deps (ffmpeg, Arabic fonts)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-noto-ui-core fonts-hosny-amiri fonts-kacst >/dev/null
+          ffmpeg -version | head -1
+          fc-list | grep -i -E "amiri|naskh" | head -10
+          fc-match -f '%{family}|%{file}\n' 'Amiri:bold'
+
+      - name: Python deps
+        run: pip install --quiet -U edge-tts pillow numpy requests
+
+      - name: Build film (vertical 1080x1920)
+        run: python scripts/andalus/build.py
+
+      - name: Inspect output
+        run: |
+          cat build/info.txt || true
+          cat build/info.json || true
+          ls -la build/ build/stills || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: andalus-film
+          path: |
+            build/andalus.mp4
+            build/andalus-master.mp4
+            build/stills/
+            build/info.json
+            build/info.txt
+            build/andalus.ass
+          retention-days: 14
+
+      - name: Publish release (stable download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build
+          zip -j -q stills.zip stills/*.jpg
+          cd ..
+          gh release delete andalus-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create andalus-latest build/andalus.mp4 build/andalus-master.mp4 build/stills.zip build/info.txt \
+            --title "قصة الأندلس — فيلم عمودي 1080×1920" \
+            --notes "صوت عربي فصحى مشكول، ترجمة كاريوكي، صور ويكيميديا كومنز، أبيات لسان الدين بن الخطيب وأبي البقاء الرندي"
