@@ -584,6 +584,8 @@ def ass_time(t):
 
 
 def clusters(word):
+    """تقسيم الكلمة إلى حروف متصلة بحركاتها (base + harakat) مع فصل الترقيم،
+    باش الكاريوكي يمشي حرفاً حرفاً (والترتيب المنطقي RTL يولّي من اليمين)."""
     out = []
     cur = ""
     for ch in word:
@@ -595,19 +597,13 @@ def clusters(word):
                 cur = ch
         elif ch in PUNCT:
             if cur:
-                out.append((cur, 1.0))
+                out.append((cur, 0.22 if all(c in PUNCT for c in cur) else 1.0))
                 cur = ""
             out.append((ch, 0.22))
         else:
-            if cur and cur[-1] in PUNCT:
-                out.append((cur, 0.22))
-                cur = ch
-            else:
-                if cur and all(c in PUNCT for c in cur):
-                    out.append((cur, 0.22))
-                    cur = ch
-                else:
-                    cur += ch
+            if cur:
+                out.append((cur, 0.22 if all(c in PUNCT for c in cur) else 1.0))
+            cur = ch
     if cur:
         out.append((cur, 0.22 if all(c in PUNCT for c in cur) else 1.0))
     if not out:
