@@ -96,6 +96,22 @@ jobs:
           path: build/img
           key: andalus-img-v2
 
+      - name: Patch caption word order (RTL)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/andalus/build.py')
+          s = p.read_text(encoding='utf-8')
+          old = 'txt = " ".join(parts)'
+          new = 'txt = " ".join(reversed(parts))'
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s, encoding='utf-8')
+              print('patched: caption runs reversed for RTL')
+          else:
+              print('already patched or pattern changed')
+          PY
+
       - name: Build film v2 (1080x1920, 30fps)
         run: python scripts/andalus/build.py
 
@@ -133,4 +149,4 @@ jobs:
           gh release delete andalus-v2 --yes --cleanup-tag 2>/dev/null || true
           gh release create andalus-v2 build/andalus-v2.mp4 build/frames.zip build/info.json build/info.txt \
             --title "قصة الأندلس v2 — صوت XTTS + ترجمة مشكولة صحيحة" \
-            --notes "فيلم عمودي 1080×1920: صوت XTTS-v2 (المتحدث الافتراضي)، ترجمة عربية مشكولة بتظليل الكلمة كاملةً (بلا تقسيم حروف)، مشاهد 2–4 ثوانٍ بصور ويكيميديا كومنز، حركات كاميرا متنوعة مع parallax، بلا موسيقى."
+            --notes "فيلم عمودي 1080×1920: صوت XTTS-v2 (المتحدث الافتراضي)، ترجمة عربية مشكولة بتظليل الكلمة كاملةً، مشاهد 2–4 ثوانٍ بصور ويكيميديا كومنز، حركات كاميرا متنوعة مع parallax، بلا موسيقى."
