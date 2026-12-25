@@ -33,7 +33,6 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 const W = 1080, H = 1920;
 const DUR = 47.15;
 const S = [0, 9.70, 20.03, 26.70, 32.72, 37.61, 43.57, 47.15];
-const FPS = 30;
 
 /* ---------- text (full tashkeel, exactly as briefed) ---------- */
 const CAP = [
@@ -260,6 +259,9 @@ function auraFor(scale) {
   m.scale.setScalar(scale * 1.045);
   return m;
 }
+
+/* the hero model must exist before any hero cell is created */
+proto = await loadProto();
 
 /* ================= instanced crowds ================= */
 const dummy = new THREE.Object3D();
@@ -996,8 +998,6 @@ window.textProbe = function () {
 };
 
 /* ================= boot ================= */
-proto = await loadProto();
-
 try {
   const specs = ['700 88px "Amiri"', '700 58px "Amiri"', '400 40px "Amiri"', '700 58px "Noto Naskh Arabic"'];
   const loadAll = (async () => {
