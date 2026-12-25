@@ -888,7 +888,7 @@ def probe_duration(path):
         return 0.0
 
 
-def encode_delivery(master, target_mb=44.0):
+def encode_delivery(master, target_mb=46.0):
     """نسخة خفيفة (تحت حدّ تيليغرام) بترميز من مرحلتين."""
     dur = probe_duration(master) or 1.0
     total_bps = target_mb * 8 * 1e6 / dur
@@ -909,11 +909,11 @@ def make_stills(out_mp4, timeline):
     STILL_DIR.mkdir(parents=True, exist_ok=True)
     picks = []
     for it in timeline:
-        if it["id"] == "A1":
+        if it.get("id") == "A1":
             picks.append((0.55, "hook"))
-        if it["id"] == "C6":
+        if it.get("id") == "C6":
             picks.append(((it["start"] + it["end"]) / 2, "cordoba"))
-        if it["id"] == "D5":
+        if it.get("id") == "D5":
             picks.append(((it["start"] + it["end"]) / 2, "granada"))
         if it.get("card") == "title":
             picks.append(((it["start"] + it["end"]) / 2, "title"))
@@ -964,7 +964,7 @@ def main():
     finally:
         os.chdir(old)
     log("== delivery encode ==")
-    out_mp4 = encode_delivery(master, target_mb=44.0)
+    out_mp4 = encode_delivery(master, target_mb=46.0)
     stills = make_stills(out_mp4, timeline)
     info = {
         "duration": round(probe_duration(out_mp4) or total_dur, 2),
