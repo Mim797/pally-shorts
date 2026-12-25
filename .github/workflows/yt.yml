@@ -1,0 +1,40 @@
+name: yt
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        required: true
+jobs:
+  transcribe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: install tools
+        run: pip install -q yt-dlp faster-whisper
+      - name: download audio
+        run: yt-dlp -f "ba/b" -o "audio.%(ext)s" "${{ github.event.inputs.url }}"
+      - name: whisper
+        run: |
+          python - <<'PY'
+          from faster_whisper import WhisperModel
+          import glob, json
+          f = (glob.glob('audio.*') or ['audio.webm'])[0]
+          model = WhisperModel('large-v3', device='cpu', compute_type='int8')
+          segs, info = model.transcribe(f, language='ar', vad_filter=True, beam_size=5)
+          out=[]
+          for s in segs:
+              out.append({'start': round(s.start,2), 'end': round(s.end,2), 'text': s.text.strip()})
+          json.dump(out, open('transcript.json','w'), ensure_ascii=False, indent=1)
+          with open('transcript.txt','w',encoding='utf-8') as fh:
+              for x in out:
+                  m=int(x['start']//60); sec=int(x['start']%60)
+                  fh.write(f"[{m:02d}:{sec:02d}] {x['text']}\n")
+          print('segments', len(out))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yt-transcript
+          path: |
+            transcript.json
+            transcript.txt
