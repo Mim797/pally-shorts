@@ -11,7 +11,7 @@ URLS = [
 
 def good(path):
     try:
-        if os.path.getsize(path) < 500000:
+        if os.path.getsize(path) < 300000:
             return False
         with open(path, 'rb') as f:
             return f.read(4) == b'glTF'
@@ -22,7 +22,7 @@ def good(path):
 for u in URLS:
     try:
         req = urllib.request.Request(u, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=90) as r, open(OUT, 'wb') as f:
+        with urllib.request.urlopen(req, timeout=120) as r, open(OUT, 'wb') as f:
             while True:
                 b = r.read(1 << 16)
                 if not b:
@@ -37,4 +37,4 @@ for u in URLS:
 else:
     if os.path.exists(OUT):
         os.remove(OUT)
-    print('NO MODEL — page will use procedural fallback')
+    print('NO MODEL — page will use the procedural cell')
