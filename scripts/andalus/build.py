@@ -868,7 +868,7 @@ def build_shots(shots, total_dur, got):
             motion = "in"
         sh["motion"] = motion
         path, size, contain = preps[sh["img"]]
-        render_shot(i, sh, path, contain, motion, F, F / FPS, fgs.get(sh["img"]))
+        sh["path"] = render_shot(i, sh, path, contain, motion, F, F / FPS, fgs.get(sh["img"]))
         log(f"[shot] {i:02d} {sh['img']} {motion} {F / FPS:.2f}s [{sh['start']:.2f}-{sh['end']:.2f}]")
     return shots
 
