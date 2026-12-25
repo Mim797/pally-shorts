@@ -21,13 +21,13 @@ IMAGES = {
         "mode": "cover", "focal": (0.52, 0.45),
     },
     "alhambra_lions": {
-        "files": ["Fountain_in_Patio_de_los_Leones,_Alhambra,_16.08.14.jpg",
-                  "Court_of_the_Lions,_Alhambra.jpg"],
-        "mode": "cover", "focal": (0.5, 0.5),
+        "files": ["Patio_de_los_leones.jpg",
+                  "Fountain_patio_de_los_Leones_Alhambra_Granada_Spain.jpg"],
+        "mode": "cover", "focal": (0.5, 0.45),
     },
     "cordoba_arches": {
-        "files": ["Mosque–Cathedral_of_Córdoba_(52003090824).jpg",
-                  "Colonnes_de_la_Mezquita_(8281472877).jpg"],
+        "files": ["Mezquita-catedral_de_Córdoba_interior_16.jpg",
+                  "Mezquita-catedral_de_Córdoba_interior_4.jpg"],
         "mode": "cover", "focal": (0.5, 0.48),
     },
     "cordoba_aerial": {
@@ -36,8 +36,8 @@ IMAGES = {
         "mode": "cover", "focal": (0.5, 0.45),
     },
     "cordoba_hall": {
-        "files": ["Great_Mosque_of_Cordoba,_interior,_8th_-_10th_centuries_(38)_(29721130342).jpg",
-                  "Mezquita-catedral_de_Córdoba_interior_4.jpg"],
+        "files": ["Mezquita-catedral_de_Córdoba_interior_4.jpg",
+                  "Mezquita-catedral_de_Córdoba_interior_6.jpg"],
         "mode": "cover", "focal": (0.5, 0.48),
     },
     "map_andalus732": {
