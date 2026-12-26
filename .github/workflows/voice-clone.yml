@@ -2,6 +2,9 @@ name: voiceclone
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   xtts_clone:
     runs-on: ubuntu-latest

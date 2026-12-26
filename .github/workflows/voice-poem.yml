@@ -3,6 +3,9 @@ name: voice-poem
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   tinyvoca_poem:
     runs-on: ubuntu-latest

@@ -4,6 +4,8 @@ on:
     inputs:
       url:
         required: true
+permissions:
+  contents: read
 jobs:
   transcribe:
     runs-on: ubuntu-latest
@@ -13,8 +15,10 @@ jobs:
       - name: install tools
         run: pip install -q faster-whisper
       - name: download audio
+        env:
+          URL: ${{ github.event.inputs.url }}
         run: |
-          VID=$(python3 -c "import sys,re;u=sys.argv[1];m=re.search(r'(v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})',u);print(m.group(2) if m else u)" "${{ github.event.inputs.url }}")
+          VID=$(python3 -c "import sys,re;u=sys.argv[1];m=re.search(r'(v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})',u);print(m.group(2) if m else u)" "$URL")
           echo VID=$VID
           python3 scripts/getaudio.py "$VID" || true
           ls -la audio.* diag.txt || true

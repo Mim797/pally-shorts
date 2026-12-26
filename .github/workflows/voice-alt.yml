@@ -3,6 +3,9 @@ name: voice-alt
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   silma:
     runs-on: ubuntu-latest
