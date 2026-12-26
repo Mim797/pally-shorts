@@ -29,7 +29,7 @@ jobs:
       - name: install deps
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install "numpy<2" "mediapipe==0.10.14" "opencv-python-headless==4.10.0.84"
+          python3 -m pip install "numpy<2" "mediapipe==0.10.21" "opencv-python-headless==4.10.0.84"
           python3 -m pip install --force-reinstall --no-deps "opencv-python-headless==4.10.0.84"
       - name: run facemask
         run: python3 scripts/facemask/run.py
