@@ -3,7 +3,8 @@
 
 Per frame:
   1. MediaPipe FaceMesh (video mode) -> convex hull of all face landmarks
-     (the bare face-oval misses nose/lips/chin in profile) -> face polygon.
+     (the bare face-oval misses nose/lips/chin in profile) -> face polygon,
+     resampled to a fixed 64 points.
   2. If detection fails: propagate the nearest good polygon with median
      optical flow (cv2.calcOpticalFlowPyrLK); gaps between two good frames
      are blended between forward and backward propagation; dark frames keep
@@ -34,6 +35,21 @@ FACE_OVAL = [
     378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127,
     162, 21, 54, 103, 67, 109,
 ]
+
+NPTS = 64
+
+
+def resample(poly, k=NPTS):
+    """Uniformly resample a closed polygon to k points by arc length."""
+    p = poly.astype(np.float32).reshape(-1, 2)
+    q = np.vstack([p, p[:1]])
+    d = np.linalg.norm(np.diff(q, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(d)])
+    total = cum[-1]
+    if total <= 1e-6:
+        return np.repeat(p[:1], k, axis=0).astype(np.float32)
+    s = np.linspace(0.0, total, k, endpoint=False)
+    return np.stack([np.interp(s, cum, q[:, 0]), np.interp(s, cum, q[:, 1])], axis=1).astype(np.float32)
 
 
 def shift_lk(poly, g_from, g_to, width):
@@ -89,16 +105,20 @@ def main():
         poly = None
         if res.multi_face_landmarks:
             lm = res.multi_face_landmarks[0].landmark
+            # convex hull of every face-mesh landmark: the oval alone misses the
+            # nose tip, lips and chin in profile frames
             allpts = np.array([[lm[k].x * W, lm[k].y * H] for k in range(len(lm))], np.float32)
             hull = cv2.convexHull(allpts).reshape(-1, 2)
             if cv2.contourArea(hull) > 30:
+                # widen a touch, and stretch downward from the hairline so the
+                # jaw and beard stay covered (top stays at the forehead)
                 x0, y0 = hull[:, 0].min(), hull[:, 1].min()
                 x1, y1 = hull[:, 0].max(), hull[:, 1].max()
                 cx = (x0 + x1) / 2.0
                 pts = hull.copy()
                 pts[:, 0] = cx + (hull[:, 0] - cx) * 1.06
                 pts[:, 1] = y0 + (hull[:, 1] - y0) * 1.15
-                poly = pts.astype(np.float32)
+                poly = resample(pts.astype(np.float32))
         polys.append(poly)
         grays.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
     cap.release()
@@ -118,18 +138,22 @@ def main():
         print("WARNING: no face detected in any frame; using a fixed central oval")
         cx, cy = W * 0.5, H * 0.46
         rx, ry = W * 0.19, H * 0.30
-        ang = np.linspace(0, 2 * math.pi, len(FACE_OVAL), endpoint=False)
+        ang = np.linspace(0, 2 * math.pi, NPTS, endpoint=False)
         base = np.stack([cx + rx * np.cos(ang), cy + ry * np.sin(ang)], axis=1).astype(np.float32)
         polys = [base.copy() for _ in range(N)]
         fallback = list(range(N))
     else:
+        # start gap: propagate backwards from first detection
         f0 = detected[0]
         p = polys[f0].copy()
         for k in range(f0 - 1, -1, -1):
-            if grays[k].mean() >= 6:
+            if grays[k].mean() < 6:
+                pass  # dark frame: keep polygon as is
+            else:
                 p, _ = shift_lk(p, grays[k + 1], grays[k], W)
             polys[k] = p.copy()
             fallback.append(k)
+        # interior and end gaps
         for di in range(len(detected) - 1):
             a, b = detected[di], detected[di + 1]
             if b - a <= 1:
@@ -148,6 +172,7 @@ def main():
                 w = t / L
                 polys[a + t] = ((1 - w) * fwd[t] + w * bwd[a + t]).astype(np.float32)
                 fallback.append(a + t)
+        # end gap
         fl = detected[-1]
         p = polys[fl].copy()
         for k in range(fl + 1, N):
