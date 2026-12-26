@@ -26,6 +26,10 @@ jobs:
           gh release download facemask-v2 --pattern attachment-1.mp4 --dir /tmp/facemask-in --clobber
           cp /tmp/facemask-in/attachment-1.mp4 scripts/facemask/input2.mp4
           ls -la scripts/facemask/input2.mp4
+      - name: fetch yunet model
+        run: |
+          curl -fsSL -o scripts/facemask/yunet.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+          ls -la scripts/facemask/yunet.onnx
       - name: install deps
         run: |
           python3 -m pip install --upgrade pip
@@ -49,5 +53,5 @@ jobs:
           ls -la out/facemask2 out/facemask2/samples
           gh release delete facemask2 --yes --cleanup-tag 2>/dev/null || true
           gh release create facemask2 out/facemask2/facemask2.mp4 out/facemask2/report.json out/facemask2/samples.zip \
-            --title "facemask v2 — first 20 s" \
+            --title "facemask v2 - first 20 s" \
             --notes "Masked first 20 seconds (600 frames) with MediaPipe face-oval outline; rest unchanged. report.json has detection stats."
