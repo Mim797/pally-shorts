@@ -9,10 +9,12 @@ Per sampled frame:
   2. If FaceMesh finds no face, OpenCV YuNet (full-res) finds the face bbox,
      then FaceMesh is tried again on an enlarged crop of that box for the
      exact face oval; if that fails too, an ellipse inside the YuNet box is
-     used. Polygons are aligned and smoothed over time.
+     used. Polygons are aligned and smoothed over time; smoothing resets at
+     scene cuts.
   3. Detection every 2nd frame (15 fps); frames between detections are
      filled by optical flow (cv2.calcOpticalFlowPyrLK) blended
-     forward/backward, capped at MAX_PROP frames from each good detection.
+     forward/backward (never across a scene cut), capped at MAX_PROP frames
+     from each good detection.
   4. Frames 0..599: feathered mask (gaussian ~1.2 px) filled with heavy
      blur of the frame mixed with the flat mean skin colour inside the mask
      (no pixelation).
@@ -148,6 +150,9 @@ def main():
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         grays.append(gray)
         if i % DET_STEP == 0:
+            # scene cut: don't carry smoothing from the previous shot
+            if i > 0 and float(np.abs(gray.astype(np.int16) - grays[i - 1].astype(np.int16)).mean()) > 20.0:
+                prev = None
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             poly = None
             src_name = None
@@ -228,6 +233,18 @@ def main():
     print(f"detection: {len(detected)}/{len(scheduled)} sampled frames ok (mesh {mesh_n}, mesh_crop {crop_n}, yunet_ellipse {yu_n}), {len(det_failed)} failed")
 
     # ---------- pass 2: fill between detections / failed frames ----------
+    # scene-cut map: cut_at[k] is True when frame k starts a new shot
+    cut_at = [False] * N
+    cuts_n = 0
+    for k in range(1, N):
+        if float(np.abs(grays[k].astype(np.int16) - grays[k - 1].astype(np.int16)).mean()) > 20.0:
+            cut_at[k] = True
+            cuts_n += 1
+    C = [0] * (N + 1)
+    for k in range(1, N):
+        C[k] = C[k - 1] + (1 if cut_at[k] else 0)
+    C[N] = C[N - 1]
+    print("scene cuts in masked part:", cuts_n, [k for k in range(N) if cut_at[k]])
     polys = [det_polys.get(k) for k in range(N)]
     fallback = []
     if not detected:
@@ -248,7 +265,8 @@ def main():
             polys[k] = p.copy()
             fallback.append(k)
         # interior gaps (between two detections): forward + backward flow, blended;
-        # propagation is capped at MAX_PROP frames from each good detection
+        # propagation is capped at MAX_PROP frames from each good detection and
+        # never crosses a scene cut
         for di in range(len(detected) - 1):
             a, b = detected[di], detected[di + 1]
             if b - a <= 1:
@@ -266,13 +284,21 @@ def main():
                 p, _ = shift_lk(p, grays[k], grays[k - 1], DW)
                 bwd[k - 1] = p
             for t in range(1, L):
-                if t <= fn and (L - t) <= bn:
+                left_ok = (C[a + t] - C[a]) == 0      # no cut between a and a+t
+                right_ok = (C[b] - C[a + t]) == 0     # no cut between a+t and b
+                if left_ok and right_ok and t <= fn and (L - t) <= bn:
                     w = t / L
-                    polys[a + t] = ((1 - w) * fwd[t] + w * bwd[a + t]).astype(np.float32)
-                elif t <= fn:
+                    polys[a + t] = ((1 - w) * fwd[min(t, fn)] + w * bwd[a + t]).astype(np.float32)
+                elif left_ok and t <= fn:
                     polys[a + t] = fwd[t].copy()
-                elif (L - t) <= bn:
+                elif right_ok and (L - t) <= bn:
                     polys[a + t] = bwd[a + t].copy()
+                elif left_ok and right_ok:
+                    polys[a + t] = (fwd[fn] if t <= L // 2 else bwd[b - bn]).copy()
+                elif left_ok:
+                    polys[a + t] = fwd[min(t, fn)].copy()
+                elif right_ok:
+                    polys[a + t] = bwd[max(a + t, b - bn)].copy()
                 else:
                     polys[a + t] = (fwd[fn] if t <= L // 2 else bwd[b - bn]).copy()
                 fallback.append(a + t)
