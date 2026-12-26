@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Hide the face (face outline only) for the first 600 frames of input2.mp4.
+
+Per sampled frame:
+  1. MediaPipe FaceMesh (video mode) on a 360px-wide copy -> face-oval
+     landmarks (FACE_OVAL indices of the 468/478-point mesh) -> face polygon,
+     resampled to a fixed 64 points. Nothing outside the oval (no hair,
+     no neck) is touched.
+  2. Detection every 3rd frame (10 fps); polygons are aligned and smoothed
+     over time and the frames between detections are filled by optical flow
+     (cv2.calcOpticalFlowPyrLK) blended forward/backward. If detection
+     fails, the polygon is propagated from the nearest good frame with the
+     same optical flow; dark frames keep the polygon unchanged.
+  3. Frames 0..599: feathered mask (gaussian ~1.2 px) filled with heavy
+     blur of the frame mixed with the flat mean skin colour inside the mask
+     (no pixelation).
+  4. Frames 600+ stay exactly as they are; the whole file is encoded to
+     H.264/yuv420p with the original audio (ffmpeg).
+"""
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+INPUT = os.path.join(HERE, "input2.mp4")
+OUT_DIR = os.path.join(REPO, "out", "facemask2")
+OUT_MP4 = os.path.join(OUT_DIR, "facemask2.mp4")
+
+PROCESS_FRAMES = 600
+DET_W = 360
+DET_STEP = 3
+NPTS = 64
+SAMPLES = [0, 60, 300, 500, 599, 600, 700]
+CHECK_FRAMES = [60, 300, 500, 700, 900, 1200]
+
+FACE_OVAL = [
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379,
+    378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127,
+    162, 21, 54, 103, 67, 109,
+]
+
+
+def resample(poly, k=NPTS):
+    """Uniformly resample a closed polygon to k points by arc length."""
+    p = poly.astype(np.float32).reshape(-1, 2)
+    q = np.vstack([p, p[:1]])
+    d = np.linalg.norm(np.diff(q, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(d)])
+    total = cum[-1]
+    if total <= 1e-6:
+        return np.repeat(p[:1], k, axis=0).astype(np.float32)
+    s = np.linspace(0.0, total, k, endpoint=False)
+    return np.stack([np.interp(s, cum, q[:, 0]), np.interp(s, cum, q[:, 1])], axis=1).astype(np.float32)
+
+
+def align(poly, ref):
+    """Roll polygon points so the vertex order matches ref (keeps winding)."""
+    k = len(poly)
+    best, bs = None, 0
+    for s in range(k):
+        d = float(np.mean(np.sum((np.roll(poly, s, axis=0) - ref) ** 2, axis=1)))
+        if best is None or d < best:
+            best, bs = d, s
+    return np.roll(poly, bs, axis=0)
+
+
+def shift_lk(poly, g_from, g_to, width):
+    """Shift polygon by the median optical flow of its points."""
+    p = poly.reshape(-1, 1, 2).astype(np.float32)
+    p2, st, _ = cv2.calcOpticalFlowPyrLK(
+        g_from, g_to, p, None,
+        winSize=(21, 21), maxLevel=3,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01),
+    )
+    st = st.reshape(-1).astype(bool)
+    if p2 is not None and st.sum() >= 3:
+        d = p2.reshape(-1, 2)[st] - poly[st]
+        med = np.median(d, axis=0)
+        if np.linalg.norm(med) < 0.25 * width:
+            return (poly + med).astype(np.float32), True
+    return poly.copy(), False
+
+
+def main():
+    if not os.path.exists(INPUT):
+        print("ERROR: missing input", INPUT)
+        sys.exit(1)
+    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(os.path.join(OUT_DIR, "samples"), exist_ok=True)
+
+    import mediapipe as mp
+
+    cap = cv2.VideoCapture(INPUT)
+    if not cap.isOpened():
+        print("ERROR: cannot open input")
+        sys.exit(1)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    DW = DET_W
+    DH = int(round(H * DET_W / float(W)))
+    sx = W / float(DW)
+    sy = H / float(DH)
+
+    # ---------- pass 1: detection on the first PROCESS_FRAMES frames ----------
+    grays = []
+    det_polys = {}
+    det_failed = []
+    fm = mp.solutions.face_mesh.FaceMesh(
+        static_image_mode=False,
+        max_num_faces=1,
+        refine_landmarks=True,
+        min_detection_confidence=0.3,
+        min_tracking_confidence=0.3,
+    )
+    prev = None
+    i = 0
+    while i < PROCESS_FRAMES:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        small = cv2.resize(frame, (DW, DH), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        grays.append(gray)
+        if i % DET_STEP == 0:
+            rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+            res = fm.process(rgb)
+            poly = None
+            if res.multi_face_landmarks:
+                lm = res.multi_face_landmarks[0].landmark
+                pts = np.array(
+                    [[lm[k].x * DW, lm[k].y * DH] for k in FACE_OVAL], np.float32
+                )
+                if cv2.contourArea(pts) > 30:
+                    poly = resample(pts)
+                    if prev is not None:
+                        poly = align(poly, prev)
+                        poly = (0.7 * poly + 0.3 * prev).astype(np.float32)
+            if poly is not None:
+                det_polys[i] = poly
+                prev = poly
+            else:
+                det_failed.append(i)
+        i += 1
+    cap.release()
+    fm.close()
+    N = len(grays)
+    print(f"processed frames: {N} of {PROCESS_FRAMES} ({W}x{H} @ {fps:.2f} fps, det {DW}x{DH})")
+    if N == 0:
+        print("ERROR: no frames")
+        sys.exit(1)
+
+    detected = sorted(det_polys)
+    scheduled = list(range(0, N, DET_STEP))
+    print(f"detection: {len(detected)}/{len(scheduled)} sampled frames ok, {len(det_failed)} failed")
+
+    # ---------- pass 2: fill between detections / failed frames ----------
+    polys = [det_polys.get(k) for k in range(N)]
+    fallback = []
+    if not detected:
+        print("WARNING: no face detected in any frame; using a fixed central oval")
+        cx, cy = DW * 0.5, DH * 0.46
+        rx, ry = DW * 0.19, DH * 0.30
+        ang = np.linspace(0, 2 * math.pi, NPTS, endpoint=False)
+        base = np.stack([cx + rx * np.cos(ang), cy + ry * np.sin(ang)], axis=1).astype(np.float32)
+        polys = [base.copy() for _ in range(N)]
+        fallback = list(range(N))
+    else:
+        # start gap: propagate backwards from first detection
+        f0 = detected[0]
+        p = polys[f0].copy()
+        for k in range(f0 - 1, -1, -1):
+            if grays[k].mean() < 6:
+                pass  # dark frame: keep polygon as is
+            else:
+                p, _ = shift_lk(p, grays[k + 1], grays[k], DW)
+            polys[k] = p.copy()
+            fallback.append(k)
+        # interior gaps (between two detections): forward + backward flow, blended
+        for di in range(len(detected) - 1):
+            a, b = detected[di], detected[di + 1]
+            if b - a <= 1:
+                continue
+            L = b - a
+            fwd = [polys[a]]
+            for k in range(a, b - 1):
+                p, _ = shift_lk(fwd[-1], grays[k], grays[k + 1], DW)
+                fwd.append(p)
+            bwd = {b: polys[b]}
+            p = polys[b].copy()
+            for k in range(b, a + 1, -1):
+                p, _ = shift_lk(p, grays[k], grays[k - 1], DW)
+                bwd[k - 1] = p
+            for t in range(1, L):
+                w = t / L
+                polys[a + t] = ((1 - w) * fwd[t] + w * bwd[a + t]).astype(np.float32)
+                fallback.append(a + t)
+        # end gap
+        fl = detected[-1]
+        p = polys[fl].copy()
+        for k in range(fl + 1, N):
+            if grays[k].mean() >= 6:
+                p, _ = shift_lk(p, grays[k - 1], grays[k], DW)
+            polys[k] = p.copy()
+            fallback.append(k)
+    fallback = sorted(set(fallback))
+
+    # ---------- pass 3: render ----------
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("ERROR: ffmpeg not found")
+        sys.exit(1)
+    cmd = [
+        ffmpeg, "-y", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", f"{fps:.6f}", "-i", "-",
+        "-i", INPUT,
+        "-map", "0:v:0", "-map", "1:a?",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        OUT_MP4,
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    cap = cv2.VideoCapture(INPUT)
+    k5 = np.ones((5, 5), np.uint8)
+    sw, sh = max(1, W // 4), max(1, H // 4)
+    sample_imgs = {}
+    i = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if i < N:
+            poly = polys[i] * np.array([sx, sy], np.float32)
+            mask = np.zeros((H, W), np.uint8)
+            cv2.fillPoly(mask, [poly.astype(np.int32)], 255)
+
+            core = cv2.erode(mask, k5, iterations=2)
+            sel = core > 0
+            if sel.sum() < 40:
+                sel = mask > 0
+            if sel.sum() == 0:
+                skin = np.array([0, 0, 0], np.float32)
+                area = 1.0
+            else:
+                skin = frame[sel].reshape(-1, 3).mean(axis=0).astype(np.float32)
+                area = float(sel.sum() * 3.0)
+
+            diameter = max(8.0, 2.0 * math.sqrt(area / math.pi))
+            sigma_big = max(3.0, diameter * 0.22)
+            fs = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA)
+            bs = cv2.GaussianBlur(fs, (0, 0), max(1.0, sigma_big / 4.0))
+            blurred = cv2.resize(bs, (W, H), interpolation=cv2.INTER_LINEAR)
+
+            flat = np.empty_like(frame)
+            flat[:] = np.clip(skin, 0, 255).astype(np.uint8)
+            fill = cv2.addWeighted(blurred, 0.45, flat, 0.55, 0)
+
+            alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (0, 0), 1.2)
+            alpha = np.clip(alpha, 0, 1)
+            a3 = alpha[:, :, None]
+            out = (frame.astype(np.float32) * (1.0 - a3) + fill.astype(np.float32) * a3).astype(np.uint8)
+        else:
+            out = frame
+
+        if i in SAMPLES:
+            before = frame.copy()
+            if i < N:
+                cv2.polylines(before, [poly.astype(np.int32)], True, (0, 0, 255), 2)
+            sample_imgs[i] = np.hstack([before, out])
+        proc.stdin.write(out.tobytes())
+        i += 1
+    cap.release()
+    proc.stdin.close()
+    rc = proc.wait()
+    if rc != 0:
+        print("ERROR: ffmpeg failed with code", rc)
+        sys.exit(1)
+
+    for i, img in sample_imgs.items():
+        cv2.imwrite(os.path.join(OUT_DIR, "samples", f"frame_{i:04d}.png"), img)
+
+    # ---------- verify ----------
+    def read_frame(path, idx):
+        c = cv2.VideoCapture(path)
+        c.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, f = c.read()
+        c.release()
+        return f if ok else None
+
+    checks = {}
+    for idx in CHECK_FRAMES:
+        a = read_frame(INPUT, idx)
+        b = read_frame(OUT_MP4, idx)
+        if a is None or b is None:
+            checks[str(idx)] = None
+        else:
+            checks[str(idx)] = round(float(np.abs(a.astype(np.float32) - b.astype(np.float32)).mean()), 3)
+
+    out_cap = cv2.VideoCapture(OUT_MP4)
+    out_frames = int(out_cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    out_fps = out_cap.get(cv2.CAP_PROP_FPS)
+    out_cap.release()
+
+    report = {
+        "input": INPUT,
+        "output": OUT_MP4,
+        "output_bytes": os.path.getsize(OUT_MP4),
+        "frames_in_output": out_frames,
+        "fps": round(fps, 3),
+        "width": W,
+        "height": H,
+        "masked_frames": N,
+        "detection_every": DET_STEP,
+        "detection_size": [DW, DH],
+        "detected": len(detected),
+        "detection_failed_sampled": len(det_failed),
+        "detection_failed_frames": det_failed,
+        "fallback_frames_count": len(fallback),
+        "fallback_frames": fallback,
+        "mean_abs_diff_by_frame": checks,
+        "samples": SAMPLES,
+    }
+    with open(os.path.join(OUT_DIR, "report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    print("detection failed on sampled frames:", len(det_failed))
+    print("interpolated/fallback frames:", len(fallback))
+    print("mean abs diff:", checks)
+    print("wrote", OUT_MP4, os.path.getsize(OUT_MP4), "bytes")
+
+
+if __name__ == "__main__":
+    main()
