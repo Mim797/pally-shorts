@@ -2,19 +2,20 @@
 """Hide the face (face outline only) for the first 600 frames of input2.mp4.
 
 Per sampled frame:
-  1. MediaPipe FaceMesh (video mode) on a 360px-wide copy -> face-oval
+  1. MediaPipe FaceMesh (video mode) on the full-resolution frame -> face-oval
      landmarks (FACE_OVAL indices of the 468/478-point mesh) -> face polygon,
      resampled to a fixed 64 points. Nothing outside the oval (no hair,
      no neck) is touched.
-  2. Detection every 3rd frame (10 fps); polygons are aligned and smoothed
-     over time and the frames between detections are filled by optical flow
-     (cv2.calcOpticalFlowPyrLK) blended forward/backward. If detection
-     fails, the polygon is propagated from the nearest good frame with the
-     same optical flow; dark frames keep the polygon unchanged.
-  3. Frames 0..599: feathered mask (gaussian ~1.2 px) filled with heavy
+  2. If FaceMesh finds no face, MediaPipe full-range FaceDetection gives a
+     bbox -> oval (covers far/small faces). Polygons are sanity-checked
+     against the previous one, aligned and smoothed over time.
+  3. Detection every 2nd frame (15 fps); frames between detections are
+     filled by optical flow (cv2.calcOpticalFlowPyrLK) blended
+     forward/backward, capped at MAX_PROP frames from each good detection.
+  4. Frames 0..599: feathered mask (gaussian ~1.2 px) filled with heavy
      blur of the frame mixed with the flat mean skin colour inside the mask
      (no pixelation).
-  4. Frames 600+ stay exactly as they are; the whole file is encoded to
+  5. Frames 600+ stay exactly as they are; the whole file is encoded to
      H.264/yuv420p with the original audio (ffmpeg).
 """
 import json
@@ -35,9 +36,10 @@ OUT_MP4 = os.path.join(OUT_DIR, "facemask2.mp4")
 
 PROCESS_FRAMES = 600
 DET_W = 360
-DET_STEP = 3
+DET_STEP = 2
+MAX_PROP = 12
 NPTS = 64
-SAMPLES = [0, 60, 300, 500, 599, 600, 700]
+SAMPLES = [0, 60, 300, 375, 420, 450, 500, 570, 599, 600, 700]
 CHECK_FRAMES = [60, 300, 500, 700, 900, 1200]
 
 FACE_OVAL = [
@@ -112,6 +114,7 @@ def main():
     # ---------- pass 1: detection on the first PROCESS_FRAMES frames ----------
     grays = []
     det_polys = {}
+    det_src = {}
     det_failed = []
     fm = mp.solutions.face_mesh.FaceMesh(
         static_image_mode=False,
@@ -120,6 +123,10 @@ def main():
         min_detection_confidence=0.3,
         min_tracking_confidence=0.3,
     )
+    fd = mp.solutions.face_detection.FaceDetection(
+        model_selection=1, min_detection_confidence=0.3
+    )
+    ang0 = np.linspace(0, 2 * math.pi, NPTS, endpoint=False)
     prev = None
     i = 0
     while i < PROCESS_FRAMES:
@@ -130,27 +137,53 @@ def main():
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         grays.append(gray)
         if i % DET_STEP == 0:
-            rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-            res = fm.process(rgb)
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             poly = None
+            src_name = None
+            # 1) FaceMesh face-oval on the full-resolution frame
+            res = fm.process(rgb)
             if res.multi_face_landmarks:
                 lm = res.multi_face_landmarks[0].landmark
                 pts = np.array(
-                    [[lm[k].x * DW, lm[k].y * DH] for k in FACE_OVAL], np.float32
+                    [[lm[k].x * W / sx, lm[k].y * H / sy] for k in FACE_OVAL], np.float32
                 )
                 if cv2.contourArea(pts) > 30:
                     poly = resample(pts)
-                    if prev is not None:
-                        poly = align(poly, prev)
-                        poly = (0.7 * poly + 0.3 * prev).astype(np.float32)
+                    src_name = "mesh"
+            # 2) full-range face detector fallback (far/small faces)
+            if poly is None:
+                res2 = fd.process(rgb)
+                if res2.detections:
+                    bb = res2.detections[0].location_data.relative_bounding_box
+                    cx = (bb.xmin + bb.width / 2.0) * W / sx
+                    cy = (bb.ymin + bb.height / 2.0 + 0.03 * bb.height) * H / sy
+                    rx = 0.44 * bb.width * W / sx
+                    ry = 0.47 * bb.height * H / sy
+                    if rx > 8 and ry > 8:
+                        poly = np.stack(
+                            [cx + rx * np.cos(ang0), cy + ry * np.sin(ang0)], axis=1
+                        ).astype(np.float32)
+                        src_name = "fullrange"
+            # 3) sanity check against the previous polygon, then smooth
+            if poly is not None and prev is not None:
+                pc, nc = prev.mean(axis=0), poly.mean(axis=0)
+                ap = max(cv2.contourArea(prev), 1.0)
+                an = cv2.contourArea(poly)
+                if np.linalg.norm(nc - pc) > 0.45 * DW or not (0.25 < an / ap < 4.0):
+                    poly = None
             if poly is not None:
+                if prev is not None:
+                    poly = align(poly, prev)
+                    poly = (0.7 * poly + 0.3 * prev).astype(np.float32)
                 det_polys[i] = poly
+                det_src[i] = src_name
                 prev = poly
             else:
                 det_failed.append(i)
         i += 1
     cap.release()
     fm.close()
+    fd.close()
     N = len(grays)
     print(f"processed frames: {N} of {PROCESS_FRAMES} ({W}x{H} @ {fps:.2f} fps, det {DW}x{DH})")
     if N == 0:
@@ -159,7 +192,9 @@ def main():
 
     detected = sorted(det_polys)
     scheduled = list(range(0, N, DET_STEP))
-    print(f"detection: {len(detected)}/{len(scheduled)} sampled frames ok, {len(det_failed)} failed")
+    mesh_n = sum(1 for k in detected if det_src.get(k) == "mesh")
+    fr_n = sum(1 for k in detected if det_src.get(k) == "fullrange")
+    print(f"detection: {len(detected)}/{len(scheduled)} sampled frames ok (mesh {mesh_n}, fullrange {fr_n}), {len(det_failed)} failed")
 
     # ---------- pass 2: fill between detections / failed frames ----------
     polys = [det_polys.get(k) for k in range(N)]
@@ -177,36 +212,44 @@ def main():
         f0 = detected[0]
         p = polys[f0].copy()
         for k in range(f0 - 1, -1, -1):
-            if grays[k].mean() < 6:
-                pass  # dark frame: keep polygon as is
-            else:
+            if f0 - k <= MAX_PROP and grays[k].mean() >= 6:
                 p, _ = shift_lk(p, grays[k + 1], grays[k], DW)
             polys[k] = p.copy()
             fallback.append(k)
-        # interior gaps (between two detections): forward + backward flow, blended
+        # interior gaps (between two detections): forward + backward flow, blended;
+        # propagation is capped at MAX_PROP frames from each good detection
         for di in range(len(detected) - 1):
             a, b = detected[di], detected[di + 1]
             if b - a <= 1:
                 continue
             L = b - a
+            fn = min(L - 1, MAX_PROP)
+            bn = min(L - 1, MAX_PROP)
             fwd = [polys[a]]
-            for k in range(a, b - 1):
+            for k in range(a, a + fn):
                 p, _ = shift_lk(fwd[-1], grays[k], grays[k + 1], DW)
                 fwd.append(p)
             bwd = {b: polys[b]}
             p = polys[b].copy()
-            for k in range(b, a + 1, -1):
+            for k in range(b, b - bn, -1):
                 p, _ = shift_lk(p, grays[k], grays[k - 1], DW)
                 bwd[k - 1] = p
             for t in range(1, L):
-                w = t / L
-                polys[a + t] = ((1 - w) * fwd[t] + w * bwd[a + t]).astype(np.float32)
+                if t <= fn and (L - t) <= bn:
+                    w = t / L
+                    polys[a + t] = ((1 - w) * fwd[t] + w * bwd[a + t]).astype(np.float32)
+                elif t <= fn:
+                    polys[a + t] = fwd[t].copy()
+                elif (L - t) <= bn:
+                    polys[a + t] = bwd[a + t].copy()
+                else:
+                    polys[a + t] = (fwd[fn] if t <= L // 2 else bwd[b - bn]).copy()
                 fallback.append(a + t)
         # end gap
         fl = detected[-1]
         p = polys[fl].copy()
         for k in range(fl + 1, N):
-            if grays[k].mean() >= 6:
+            if k - fl <= MAX_PROP and grays[k].mean() >= 6:
                 p, _ = shift_lk(p, grays[k - 1], grays[k], DW)
             polys[k] = p.copy()
             fallback.append(k)
@@ -319,6 +362,8 @@ def main():
         "height": H,
         "masked_frames": N,
         "detection_every": DET_STEP,
+        "detected_mesh": mesh_n,
+        "detected_fullrange": fr_n,
         "detection_size": [DW, DH],
         "detected": len(detected),
         "detection_failed_sampled": len(det_failed),
