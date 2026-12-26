@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Hide the face (face oval only) with a smooth feathered skin-tone fill.
+"""Hide the face (face only) with a smooth feathered skin-tone fill.
 
 Per frame:
-  1. MediaPipe FaceMesh (video mode) -> FACEMESH_FACE_OVAL polygon.
+  1. MediaPipe FaceMesh (video mode) -> convex hull of all face landmarks
+     (the bare face-oval misses nose/lips/chin in profile) -> face polygon.
   2. If detection fails: propagate the nearest good polygon with median
      optical flow (cv2.calcOpticalFlowPyrLK); gaps between two good frames
      are blended between forward and backward propagation; dark frames keep
@@ -88,9 +89,16 @@ def main():
         poly = None
         if res.multi_face_landmarks:
             lm = res.multi_face_landmarks[0].landmark
-            pts = np.array([[lm[k].x * W, lm[k].y * H] for k in FACE_OVAL], np.float32)
-            if cv2.contourArea(pts) > 20:
-                poly = pts
+            allpts = np.array([[lm[k].x * W, lm[k].y * H] for k in range(len(lm))], np.float32)
+            hull = cv2.convexHull(allpts).reshape(-1, 2)
+            if cv2.contourArea(hull) > 30:
+                x0, y0 = hull[:, 0].min(), hull[:, 1].min()
+                x1, y1 = hull[:, 0].max(), hull[:, 1].max()
+                cx = (x0 + x1) / 2.0
+                pts = hull.copy()
+                pts[:, 0] = cx + (hull[:, 0] - cx) * 1.06
+                pts[:, 1] = y0 + (hull[:, 1] - y0) * 1.15
+                poly = pts.astype(np.float32)
         polys.append(poly)
         grays.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
     cap.release()
