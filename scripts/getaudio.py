@@ -1,5 +1,8 @@
 import json, sys, urllib.request
 
+if len(sys.argv) < 2:
+    print('usage: python getaudio.py <video-id>')
+    sys.exit(2)
 vid = sys.argv[1]
 diag = []
 
@@ -9,7 +12,8 @@ def get(u, timeout=30, data=None, headers=None):
 
 def save(u, path):
     d = get(u, timeout=120)
-    open(path, 'wb').write(d)
+    with open(path, 'wb') as f:
+        f.write(d)
     return len(d)
 
 ok = False
@@ -51,7 +55,8 @@ if not ok:
     except Exception as e:
         diag.append('cobalt fail: ' + str(e))
 
-open('diag.txt', 'w').write('\n'.join(diag))
+with open('diag.txt', 'w') as f:
+    f.write('\n'.join(diag))
 print('\n'.join(diag))
 print('OK' if ok else 'FAILED')
 sys.exit(0 if ok else 1)

@@ -20,11 +20,15 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2'
 };
 const server = http.createServer((req, res) => {
-  const u = decodeURIComponent(req.url.split('?')[0]);
+  let u;
+  try { u = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400); res.end('bad request'); return; }
   const fp = path.join(ROOT, u === '/' ? 'index.html' : u);
-  if (!fp.startsWith(ROOT) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
+  const inside = fp === ROOT || fp.startsWith(ROOT + path.sep);
+  if (!inside || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream' });
-  fs.createReadStream(fp).pipe(res);
+  const stream = fs.createReadStream(fp);
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
