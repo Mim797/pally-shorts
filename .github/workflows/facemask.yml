@@ -1,0 +1,33 @@
+name: facemask
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  facemask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libgl1 libglib2.0-0
+      - name: install deps
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "numpy<2" "mediapipe==0.10.14" "opencv-python-headless==4.10.0.84"
+          python3 -m pip install --force-reinstall --no-deps "opencv-python-headless==4.10.0.84"
+      - name: run facemask
+        run: python3 scripts/facemask/run.py
+      - name: upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: facemask
+          path: out/facemask/
+          if-no-files-found: warn
