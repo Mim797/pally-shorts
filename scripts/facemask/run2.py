@@ -2,13 +2,14 @@
 """Hide the face (face outline only) for the first 600 frames of input2.mp4.
 
 Per sampled frame:
-  1. MediaPipe FaceMesh (video mode) on the full-resolution frame -> face-oval
+  1. MediaPipe FaceMesh (video mode) on the full frame -> face-oval
      landmarks (FACE_OVAL indices of the 468/478-point mesh) -> face polygon,
      resampled to a fixed 64 points. Nothing outside the oval (no hair,
      no neck) is touched.
-  2. If FaceMesh finds no face, MediaPipe full-range FaceDetection gives a
-     bbox -> oval (covers far/small faces). Polygons are sanity-checked
-     against the previous one, aligned and smoothed over time.
+  2. If FaceMesh finds no face, OpenCV YuNet (full-res) finds the face bbox,
+     then FaceMesh is tried again on an enlarged crop of that box for the
+     exact face oval; if that fails too, an ellipse inside the YuNet box is
+     used. Polygons are aligned and smoothed over time.
   3. Detection every 2nd frame (15 fps); frames between detections are
      filled by optical flow (cv2.calcOpticalFlowPyrLK) blended
      forward/backward, capped at MAX_PROP frames from each good detection.
@@ -31,6 +32,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 INPUT = os.path.join(HERE, "input2.mp4")
+YUNET = os.path.join(HERE, "yunet.onnx")
 OUT_DIR = os.path.join(REPO, "out", "facemask2")
 OUT_MP4 = os.path.join(OUT_DIR, "facemask2.mp4")
 
@@ -123,9 +125,18 @@ def main():
         min_detection_confidence=0.3,
         min_tracking_confidence=0.3,
     )
-    fd = mp.solutions.face_detection.FaceDetection(
-        model_selection=1, min_detection_confidence=0.3
+    fm_static = mp.solutions.face_mesh.FaceMesh(
+        static_image_mode=True,
+        max_num_faces=1,
+        refine_landmarks=True,
+        min_detection_confidence=0.3,
     )
+    yunet = None
+    if os.path.exists(YUNET):
+        yunet = cv2.FaceDetectorYN.create(YUNET, "", (W, H), score_threshold=0.5, nms_threshold=0.3, top_k=50)
+        print("YuNet face detector loaded")
+    else:
+        print("WARNING: yunet.onnx missing; relying on FaceMesh only")
     ang0 = np.linspace(0, 2 * math.pi, NPTS, endpoint=False)
     prev = None
     i = 0
@@ -150,27 +161,46 @@ def main():
                 if cv2.contourArea(pts) > 30:
                     poly = resample(pts)
                     src_name = "mesh"
-            # 2) full-range face detector fallback (far/small faces)
-            if poly is None:
-                res2 = fd.process(rgb)
-                if res2.detections:
-                    bb = res2.detections[0].location_data.relative_bounding_box
-                    cx = (bb.xmin + bb.width / 2.0) * W / sx
-                    cy = (bb.ymin + bb.height / 2.0 + 0.03 * bb.height) * H / sy
-                    rx = 0.44 * bb.width * W / sx
-                    ry = 0.47 * bb.height * H / sy
-                    if rx > 8 and ry > 8:
-                        poly = np.stack(
-                            [cx + rx * np.cos(ang0), cy + ry * np.sin(ang0)], axis=1
-                        ).astype(np.float32)
-                        src_name = "fullrange"
-            # 3) sanity check against the previous polygon, then smooth
-            if poly is not None and prev is not None:
-                pc, nc = prev.mean(axis=0), poly.mean(axis=0)
-                ap = max(cv2.contourArea(prev), 1.0)
-                an = cv2.contourArea(poly)
-                if np.linalg.norm(nc - pc) > 0.45 * DW or not (0.25 < an / ap < 4.0):
-                    poly = None
+            # 2) YuNet face detector fallback (far/small faces)
+            if poly is None and yunet is not None:
+                _, faces = yunet.detect(frame)
+                if faces is not None and len(faces) > 0:
+                    fbest = max(faces, key=lambda r: float(r[-1]))
+                    fx, fy, fw, fh = [float(v) for v in fbest[:4]]
+                    # 2a) exact face oval: FaceMesh on an enlarged crop of the box
+                    pad = 0.6 * max(fw, fh)
+                    x0 = int(max(0, fx - pad))
+                    y0 = int(max(0, fy - pad))
+                    x1 = int(min(W, fx + fw + pad))
+                    y1 = int(min(H, fy + fh + pad))
+                    cw, ch = x1 - x0, y1 - y0
+                    if cw > 16 and ch > 16:
+                        crop = frame[y0:y1, x0:x1]
+                        sc = 480.0 / float(cw)
+                        sc = min(sc, 3.0)
+                        cs = cv2.resize(crop, (int(cw * sc), int(ch * sc)), interpolation=cv2.INTER_CUBIC)
+                        rc = fm_static.process(cv2.cvtColor(cs, cv2.COLOR_BGR2RGB))
+                        if rc.multi_face_landmarks:
+                            lm = rc.multi_face_landmarks[0].landmark
+                            pts = np.array(
+                                [[(x0 + lm[k].x * cw) / sx, (y0 + lm[k].y * ch) / sy] for k in FACE_OVAL],
+                                np.float32,
+                            )
+                            area_full = cv2.contourArea(pts) * sx * sy
+                            if 0.45 * fw * fh < area_full < 1.3 * fw * fh:
+                                poly = resample(pts)
+                                src_name = "mesh_crop"
+                    # 2b) ellipse inside the YuNet box
+                    if poly is None:
+                        cx = (fx + fw / 2.0) / sx
+                        cy = (fy + fh / 2.0 + 0.03 * fh) / sy
+                        rx = 0.44 * fw / sx
+                        ry = 0.47 * fh / sy
+                        if rx > 8 and ry > 8:
+                            poly = np.stack(
+                                [cx + rx * np.cos(ang0), cy + ry * np.sin(ang0)], axis=1
+                            ).astype(np.float32)
+                            src_name = "yunet"
             if poly is not None:
                 if prev is not None:
                     poly = align(poly, prev)
@@ -183,7 +213,7 @@ def main():
         i += 1
     cap.release()
     fm.close()
-    fd.close()
+    fm_static.close()
     N = len(grays)
     print(f"processed frames: {N} of {PROCESS_FRAMES} ({W}x{H} @ {fps:.2f} fps, det {DW}x{DH})")
     if N == 0:
@@ -193,8 +223,9 @@ def main():
     detected = sorted(det_polys)
     scheduled = list(range(0, N, DET_STEP))
     mesh_n = sum(1 for k in detected if det_src.get(k) == "mesh")
-    fr_n = sum(1 for k in detected if det_src.get(k) == "fullrange")
-    print(f"detection: {len(detected)}/{len(scheduled)} sampled frames ok (mesh {mesh_n}, fullrange {fr_n}), {len(det_failed)} failed")
+    crop_n = sum(1 for k in detected if det_src.get(k) == "mesh_crop")
+    yu_n = sum(1 for k in detected if det_src.get(k) == "yunet")
+    print(f"detection: {len(detected)}/{len(scheduled)} sampled frames ok (mesh {mesh_n}, mesh_crop {crop_n}, yunet_ellipse {yu_n}), {len(det_failed)} failed")
 
     # ---------- pass 2: fill between detections / failed frames ----------
     polys = [det_polys.get(k) for k in range(N)]
@@ -363,7 +394,8 @@ def main():
         "masked_frames": N,
         "detection_every": DET_STEP,
         "detected_mesh": mesh_n,
-        "detected_fullrange": fr_n,
+        "detected_mesh_crop": crop_n,
+        "detected_yunet_ellipse": yu_n,
         "detection_size": [DW, DH],
         "detected": len(detected),
         "detection_failed_sampled": len(det_failed),
