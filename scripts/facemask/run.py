@@ -4,14 +4,19 @@
 Per frame:
   1. MediaPipe FaceMesh (video mode) -> convex hull of all face landmarks
      (the bare face-oval misses nose/lips/chin in profile) -> face polygon,
-     resampled to a fixed 64 points.
-  2. If detection fails: propagate the nearest good polygon with median
-     optical flow (cv2.calcOpticalFlowPyrLK); gaps between two good frames
-     are blended between forward and backward propagation; dark frames keep
-     the polygon unchanged.
-  3. Feathered mask (gaussian blur ~2-3 px) filled with heavy blur of the
-     frame mixed with the flat skin colour sampled inside the mask.
-  4. Output H.264/yuv420p mp4 with the original audio (ffmpeg).
+     resampled to a fixed 64 points; slight widening and downward stretch
+     from the hairline keeps the jaw and beard covered.
+  2. Outlier polygons (jumps from tracker drift) are re-detected with a
+     static FaceMesh; if that does not agree with the neighbours, the frame
+     is treated as a failed detection.
+  3. Failed detections: propagate the nearest good polygon with optical flow
+     (cv2.calcOpticalFlowPyrLK, median + per-point flow); gaps between two
+     good frames are blended between forward and backward propagation; dark
+     frames keep the polygon unchanged.
+  4. Feathered mask (gaussian blur ~2-3 px, grown a few px to cover the beard
+     fringe) filled with heavy blur of the frame mixed with the flat skin
+     colour sampled inside the mask.
+  5. Output H.264/yuv420p mp4 with the original audio (ffmpeg).
 """
 import json
 import math
@@ -28,7 +33,7 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 INPUT = os.path.join(HERE, "input.mp4")
 OUT_DIR = os.path.join(REPO, "out", "facemask")
 OUT_MP4 = os.path.join(OUT_DIR, "facemask.mp4")
-SAMPLES = [0, 10, 45, 180, 420, 600]
+SAMPLES = [0, 10, 45, 180, 300, 396, 420, 500, 600, 655]
 
 FACE_OVAL = [
     10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379,
@@ -52,8 +57,23 @@ def resample(poly, k=NPTS):
     return np.stack([np.interp(s, cum, q[:, 0]), np.interp(s, cum, q[:, 1])], axis=1).astype(np.float32)
 
 
+def poly_from_landmarks(lm, W, H):
+    """Convex hull of all face landmarks, slightly widened and stretched down."""
+    allpts = np.array([[lm[k].x * W, lm[k].y * H] for k in range(len(lm))], np.float32)
+    hull = cv2.convexHull(allpts).reshape(-1, 2)
+    if cv2.contourArea(hull) <= 30:
+        return None
+    y0 = hull[:, 1].min()
+    x0, x1 = hull[:, 0].min(), hull[:, 0].max()
+    cx = (x0 + x1) / 2.0
+    pts = hull.copy()
+    pts[:, 0] = cx + (hull[:, 0] - cx) * 1.06
+    pts[:, 1] = y0 + (hull[:, 1] - y0) * 1.15
+    return resample(pts.astype(np.float32))
+
+
 def shift_lk(poly, g_from, g_to, width):
-    """Shift polygon by the median optical flow of its points."""
+    """Shift polygon by optical flow (median + per-point deformation)."""
     p = poly.reshape(-1, 1, 2).astype(np.float32)
     p2, st, _ = cv2.calcOpticalFlowPyrLK(
         g_from, g_to, p, None,
@@ -61,12 +81,19 @@ def shift_lk(poly, g_from, g_to, width):
         criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01),
     )
     st = st.reshape(-1).astype(bool)
-    if p2 is not None and st.sum() >= 3:
-        d = p2.reshape(-1, 2)[st] - poly[st]
-        med = np.median(d, axis=0)
+    if p2 is not None and st.sum() >= max(3, len(p) // 3):
+        d = p2.reshape(-1, 2) - poly
+        med = np.median(d[st], axis=0)
         if np.linalg.norm(med) < 0.25 * width:
-            return (poly + med).astype(np.float32), True
+            dd = np.where(st[:, None], 0.6 * d + 0.4 * med[None, :], med[None, :])
+            return (poly + dd).astype(np.float32), True
     return poly.copy(), False
+
+
+def poly_stats(p):
+    c = p.mean(axis=0)
+    s = math.sqrt(max(1.0, cv2.contourArea(p.astype(np.float32))))
+    return c, s
 
 
 def main():
@@ -104,21 +131,7 @@ def main():
         res = fm.process(rgb)
         poly = None
         if res.multi_face_landmarks:
-            lm = res.multi_face_landmarks[0].landmark
-            # convex hull of every face-mesh landmark: the oval alone misses the
-            # nose tip, lips and chin in profile frames
-            allpts = np.array([[lm[k].x * W, lm[k].y * H] for k in range(len(lm))], np.float32)
-            hull = cv2.convexHull(allpts).reshape(-1, 2)
-            if cv2.contourArea(hull) > 30:
-                # widen a touch, and stretch downward from the hairline so the
-                # jaw and beard stay covered (top stays at the forehead)
-                x0, y0 = hull[:, 0].min(), hull[:, 1].min()
-                x1, y1 = hull[:, 0].max(), hull[:, 1].max()
-                cx = (x0 + x1) / 2.0
-                pts = hull.copy()
-                pts[:, 0] = cx + (hull[:, 0] - cx) * 1.06
-                pts[:, 1] = y0 + (hull[:, 1] - y0) * 1.15
-                poly = resample(pts.astype(np.float32))
+            poly = poly_from_landmarks(res.multi_face_landmarks[0].landmark, W, H)
         polys.append(poly)
         grays.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
     cap.release()
@@ -132,6 +145,67 @@ def main():
     detected = [i for i, p in enumerate(polys) if p is not None]
     print(f"face detected on {len(detected)}/{N} frames")
 
+    # ---------- pass 1b: reject tracker-drift outliers, re-detect static ----------
+    if len(detected) > 4:
+        static_fm = None
+        cap = cv2.VideoCapture(INPUT)
+        suspects = set()
+        for k, i in enumerate(detected):
+            lo, hi = max(0, k - 4), min(len(detected), k + 5)
+            neigh = [detected[j] for j in range(lo, hi) if detected[j] != i]
+            if len(neigh) < 3:
+                continue
+            c, s = poly_stats(polys[i])
+            cs = np.array([poly_stats(polys[j])[0] for j in neigh])
+            ss = np.array([poly_stats(polys[j])[1] for j in neigh])
+            mc = np.median(cs, axis=0)
+            ms = np.median(ss)
+            if np.linalg.norm(c - mc) > 0.30 * ms or s < 0.65 * ms or s > 1.55 * ms:
+                suspects.add(i)
+        fixed = 0
+        dropped = 0
+        for i in sorted(suspects):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+            ok, frame = cap.read()
+            if not ok:
+                polys[i] = None
+                dropped += 1
+                continue
+            if static_fm is None:
+                static_fm = mp.solutions.face_mesh.FaceMesh(
+                    static_image_mode=True, max_num_faces=1, refine_landmarks=True,
+                    min_detection_confidence=0.3,
+                )
+            res = static_fm.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            newpoly = None
+            if res.multi_face_landmarks:
+                newpoly = poly_from_landmarks(res.multi_face_landmarks[0].landmark, W, H)
+            if newpoly is not None:
+                lo = max(0, i - 6)
+                hi = min(N, i + 7)
+                neigh = [polys[j] for j in range(lo, hi) if j != i and polys[j] is not None]
+                if neigh:
+                    cs = np.array([poly_stats(p)[0] for p in neigh])
+                    ss = np.array([poly_stats(p)[1] for p in neigh])
+                    mc = np.median(cs, axis=0)
+                    ms = np.median(ss)
+                    c, s = poly_stats(newpoly)
+                    if np.linalg.norm(c - mc) <= 0.30 * ms and 0.65 * ms <= s <= 1.55 * ms:
+                        polys[i] = newpoly
+                        fixed += 1
+                        continue
+                else:
+                    polys[i] = newpoly
+                    fixed += 1
+                    continue
+            polys[i] = None
+            dropped += 1
+        cap.release()
+        if static_fm is not None:
+            static_fm.close()
+        print(f"outliers: {len(suspects)} suspect, {fixed} re-detected, {dropped} dropped to flow")
+        detected = [i for i, p in enumerate(polys) if p is not None]
+
     # ---------- pass 2: fill gaps ----------
     fallback = []
     if not detected:
@@ -143,17 +217,13 @@ def main():
         polys = [base.copy() for _ in range(N)]
         fallback = list(range(N))
     else:
-        # start gap: propagate backwards from first detection
         f0 = detected[0]
         p = polys[f0].copy()
         for k in range(f0 - 1, -1, -1):
-            if grays[k].mean() < 6:
-                pass  # dark frame: keep polygon as is
-            else:
+            if grays[k].mean() >= 6:
                 p, _ = shift_lk(p, grays[k + 1], grays[k], W)
             polys[k] = p.copy()
             fallback.append(k)
-        # interior and end gaps
         for di in range(len(detected) - 1):
             a, b = detected[di], detected[di + 1]
             if b - a <= 1:
@@ -172,7 +242,6 @@ def main():
                 w = t / L
                 polys[a + t] = ((1 - w) * fwd[t] + w * bwd[a + t]).astype(np.float32)
                 fallback.append(a + t)
-        # end gap
         fl = detected[-1]
         p = polys[fl].copy()
         for k in range(fl + 1, N):
@@ -209,6 +278,12 @@ def main():
         poly = polys[i]
         mask = np.zeros((H, W), np.uint8)
         cv2.fillPoly(mask, [poly.astype(np.int32)], 255)
+
+        # grow the mask a few px so the beard fringe along the jaw is covered
+        parea = cv2.contourArea(poly.astype(np.float32))
+        pdiam = 2.0 * math.sqrt(max(1.0, parea) / math.pi)
+        pad = max(2, int(round(0.06 * pdiam)))
+        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1)))
 
         core = cv2.erode(mask, k5, iterations=2)
         sel = core > 0
