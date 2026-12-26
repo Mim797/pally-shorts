@@ -17,6 +17,15 @@ jobs:
           python-version: '3.11'
       - name: install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg libgl1 libglib2.0-0
+      - name: fetch source video
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p scripts/facemask
+          rm -rf /tmp/facemask-in && mkdir -p /tmp/facemask-in
+          gh release download facemask-v1 --pattern attachment-1.mp4 --dir /tmp/facemask-in --clobber
+          cp /tmp/facemask-in/attachment-1.mp4 scripts/facemask/input.mp4
+          ls -la scripts/facemask/input.mp4
       - name: install deps
         run: |
           python3 -m pip install --upgrade pip
