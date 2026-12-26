@@ -2,6 +2,7 @@ import importlib.util
 import json
 import subprocess
 import time
+from importlib.resources import files
 from pathlib import Path
 
 import numpy as np
@@ -16,9 +17,8 @@ lines = [ln.strip() for ln in sample.splitlines() if ln.strip()]
 REF_TEXT = "ويدقق النظر في القرآن الكريم وسائر الكتب السماوية ويتبع مسالك الرسل العظام عليهم الصلاة والسلام."
 
 from silma_tts.api import SilmaTTS
-import silma_tts
 
-ref = Path(silma_tts.__file__).parent / "infer" / "ref_audio_samples" / "ar.ref.24k.wav"
+ref = Path(str(files("silma_tts").joinpath("infer/ref_audio_samples/ar.ref.24k.wav")))
 if not ref.exists():
     ref = Path("ref_ar.wav").resolve()
 print("ref audio:", ref, "exists:", ref.exists(), flush=True)
