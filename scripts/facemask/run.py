@@ -151,7 +151,7 @@ def main():
             box = (max(0.0, bb.xmin), max(0.0, bb.ymin), min(1.0, bb.xmin + bb.width), min(1.0, bb.ymin + bb.height))
         detboxes.append(box)
         if len(polys) in DIAG and box is not None:
-            diag[len(polys)]["det"] = [round(box[0] * W, 1), round(box[1] * H, 1), round(box[2] * W, 1), round(box[3] * H, 1)]
+            diag.setdefault(len(polys), {})["det"] = [round(box[0] * W, 1), round(box[1] * H, 1), round(box[2] * W, 1), round(box[3] * H, 1)]
         if poly is not None:
             poly = expand_to_box(poly, box, W, H)
         polys.append(poly)
@@ -271,6 +271,9 @@ def main():
             polys[k] = p.copy()
             fallback.append(k)
     fallback = sorted(set(fallback))
+    for i in fallback:
+        if detboxes[i] is not None:
+            polys[i] = expand_to_box(polys[i], detboxes[i], W, H)
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
