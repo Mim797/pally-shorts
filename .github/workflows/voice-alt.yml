@@ -1,0 +1,81 @@
+name: voice-alt
+
+on:
+  workflow_dispatch:
+
+jobs:
+  silma:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: install silma-tts
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch==2.7.0 torchaudio==2.7.0 --index-url https://download.pytorch.org/whl/cpu || pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          if ! pip install silma-tts; then
+            echo "FALLBACK: silma-tts full install failed, installing --no-deps + deps"
+            pip install --no-deps silma-tts
+            pip install "numpy<=1.26.4" tqdm cached-path click "ema_pytorch>=0.5.2" "hydra-core>=1.3.0" omegaconf librosa pydub safetensors soundfile tomli torchdiffeq transformers unidecode vocos "x_transformers>=1.31.14" editdistance inflect joblib pandas regex "sacremoses>=0.0.43" wget wrapt onnxruntime "catt-tashkeel==1.0.2" || true
+          fi
+          curl -L --fail -o ref_ar.wav https://raw.githubusercontent.com/SILMA-AI/silma-tts/main/src/silma_tts/infer/ref_audio_samples/ar.ref.24k.wav || true
+      - name: synth silma
+        run: python scripts/voice-alt/silma.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-silma
+          path: out/voice-silma/
+          if-no-files-found: ignore
+
+  tinyvoca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install onnxruntime numpy tqdm soundfile huggingface_hub
+      - name: synth tinyvoca
+        run: python scripts/voice-alt/tinyvoca.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-tinyvoca
+          path: out/voice-tinyvoca/
+          if-no-files-found: ignore
+
+  moss:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch==2.7.0 torchaudio==2.7.0 --index-url https://download.pytorch.org/whl/cpu || pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install onnxruntime numpy sentencepiece soundfile huggingface_hub
+      - name: synth moss
+        run: bash scripts/voice-alt/moss_run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-moss
+          path: out/voice-moss/
+          if-no-files-found: ignore
