@@ -150,9 +150,11 @@ def main():
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         grays.append(gray)
         if i % DET_STEP == 0:
-            # scene cut: don't carry smoothing from the previous shot
-            if i > 0 and float(np.abs(gray.astype(np.int16) - grays[i - 1].astype(np.int16)).mean()) > 20.0:
-                prev = None
+            # scene cut since the last sampled frame: don't carry smoothing
+            for k in range(max(1, i - DET_STEP + 1), i + 1):
+                if float(np.abs(grays[k].astype(np.int16) - grays[k - 1].astype(np.int16)).mean()) > 20.0:
+                    prev = None
+                    break
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             poly = None
             src_name = None
