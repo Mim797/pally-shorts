@@ -1,0 +1,92 @@
+name: voice-chatterbox
+
+on:
+  workflow_dispatch:
+    inputs:
+      t3_model:
+        description: "Multilingual T3 checkpoint (v3 = latest, v2 = legacy)"
+        required: false
+        default: "v3"
+        type: choice
+        options:
+          - v3
+          - v2
+      include_default:
+        description: "Also generate one clip with the built-in voice (no speaker reference): 1 or 0"
+        required: false
+        default: "1"
+
+permissions:
+  contents: write
+
+jobs:
+  chatterbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      T3_MODEL: ${{ github.event.inputs.t3_model || 'v3' }}
+      INCLUDE_DEFAULT: ${{ github.event.inputs.include_default || '1' }}
+      OUT_DIR: out/chatterbox
+      REF_WAV: scripts/andalus/voice_sample.wav
+      TEXT_PATH: scripts/voice-chatterbox/text.txt
+      EXAGS: "0.5,1.0,0.2"
+      CFG_WEIGHT: "0.5"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Cache model weights (HF + torch)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/torch
+          key: chatterbox-models-${{ github.event.inputs.t3_model || 'v3' }}-v1
+          restore-keys: |
+            chatterbox-models-
+
+      - name: Install dependencies (CPU torch)
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install chatterbox-tts
+
+      - name: Prepare speaker reference (from repo sample)
+        run: |
+          ffmpeg -y -loglevel error -i scripts/andalus/voice_sample.mp3 -ar 24000 -ac 1 "$REF_WAV"
+          ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$REF_WAV"
+
+      - name: Synthesize with Chatterbox
+        run: python scripts/voice-chatterbox/run.py
+
+      - name: Show info
+        if: always()
+        run: |
+          cat out/chatterbox/info.txt || true
+          ls -la out/chatterbox || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-chatterbox
+          path: out/chatterbox/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Publish release (stable download link)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete voice-chatterbox --yes --cleanup-tag 2>/dev/null || true
+          shopt -s nullglob
+          files=(out/chatterbox/*.mp3 out/chatterbox/info.json out/chatterbox/info.txt)
+          gh release create voice-chatterbox "${files[@]}" \
+            --title "Chatterbox Multilingual TTS — عيّنات عربية" \
+            --notes "تجربة Chatterbox Multilingual على GitHub Actions (CPU) بنفس النص الفصيح المشكول بـ3 مستويات إحساس (exaggeration 0.5 / 1.0 / 0.2) بصوت العيّنة المرجعية، + عيّنة بالصوت الداخلي."
