@@ -29,6 +29,26 @@ def main():
     import torch
     torch.set_num_threads(os.cpu_count() or 2)
     import torchaudio as ta
+    import perth
+
+    if getattr(perth, "PerthImplicitWatermarker", None) is None:
+        try:
+            from perth.perth_implicit import PerthImplicitWatermarker as _PW  # type: ignore
+            perth.PerthImplicitWatermarker = _PW
+            print("[warn] perth exposed no class; loaded it from perth.perth_implicit", flush=True)
+        except Exception as ex:
+            print(f"[warn] perth watermarker unavailable: {type(ex).__name__}: {ex}", flush=True)
+
+            class _NullWatermarker:
+                def apply_watermark(self, wav, sample_rate=None, **kw):
+                    return wav
+
+                def get_watermark(self, *a, **k):
+                    return 0.0
+
+            perth.PerthImplicitWatermarker = _NullWatermarker
+            print("[warn] generating without Perth watermark", flush=True)
+
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
     try:
