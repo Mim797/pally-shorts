@@ -81,6 +81,7 @@ def main():
         clips.append(clip)
         print(f"[gen] {name} ok: {dur:.2f}s audio in {gen_s:.1f}s (RTF {clip['rtf']}) -> {mp3_path.name} ({clip['size_kb']} KB)", flush=True)
 
+    ref_label = str(REF_WAV) if REF_WAV.exists() else "builtin (no prompt)"
     info = {
         "model": f"ResembleAI/chatterbox multilingual t3_model={T3_MODEL}",
         "device": "cpu",
@@ -96,12 +97,13 @@ def main():
     lines = [
         f"model: {info['model']}",
         f"device: cpu, sample_rate: {model.sr}, language: ar",
-        f"reference: {info['reference_wav'] or 'builtin', no prompt'}",
-        f"text: {text}",
+        "reference: " + ref_label,
+        "text: " + text,
         "clips:",
     ]
     for c in clips:
-        lines.append(f"- {c['file']}: exaggeration={c['exaggeration']} voice={c['voice']} audio={c['seconds']}s gen={c['gen_seconds']}s rtf={c['rtf']} size={c['size_kb']}KB")
+        lines.append("- {}: exaggeration={} voice={} audio={}s gen={}s rtf={} size={}KB".format(
+            c["file"], c["exaggeration"], c["voice"], c["seconds"], c["gen_seconds"], c["rtf"], c["size_kb"]))
     (OUT_DIR / "info.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines), flush=True)
 
