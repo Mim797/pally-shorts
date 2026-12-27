@@ -25,16 +25,31 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     text = TEXT_PATH.read_text(encoding="utf-8").strip()
 
+    import inspect
     import torch
     torch.set_num_threads(os.cpu_count() or 2)
     import torchaudio as ta
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
-    print(f"[load] ChatterboxMultilingualTTS t3_model={T3_MODEL} device=cpu threads={torch.get_num_threads()}", flush=True)
+    try:
+        import importlib.metadata as md
+        cb_ver = md.version("chatterbox-tts")
+    except Exception:
+        cb_ver = "unknown"
+    sig = inspect.signature(ChatterboxMultilingualTTS.from_pretrained)
+    print(f"[load] chatterbox-tts {cb_ver} from_pretrained{sig} device=cpu threads={torch.get_num_threads()}", flush=True)
     t0 = time.time()
-    model = ChatterboxMultilingualTTS.from_pretrained(device="cpu", t3_model=T3_MODEL)
+    if "t3_model" in sig.parameters:
+        model = ChatterboxMultilingualTTS.from_pretrained(device="cpu", t3_model=T3_MODEL)
+        used_t3 = T3_MODEL
+    else:
+        model = ChatterboxMultilingualTTS.from_pretrained(device="cpu")
+        used_t3 = "default (PyPI build ignores t3_model; bundled multilingual checkpoint)"
     load_s = time.time() - t0
-    print(f"[load] done in {load_s:.1f}s sr={model.sr}", flush=True)
+    print(f"[load] done in {load_s:.1f}s sr={model.sr} t3={used_t3}", flush=True)
+
+    gen_params = inspect.signature(model.generate).parameters
+    print(f"[load] generate{inspect.signature(model.generate)}", flush=True)
 
     jobs = []
     if REF_WAV.exists():
@@ -56,6 +71,7 @@ def main():
             kwargs = {"language_id": "ar", "exaggeration": exag, "cfg_weight": CFG_WEIGHT}
             if prompt:
                 kwargs["audio_prompt_path"] = prompt
+            kwargs = {k: v for k, v in kwargs.items() if k in gen_params}
             wav = model.generate(text, **kwargs)
         except Exception as ex:
             print(f"[gen][error] {name}: {type(ex).__name__}: {ex}", flush=True)
@@ -83,7 +99,7 @@ def main():
 
     ref_label = str(REF_WAV) if REF_WAV.exists() else "builtin (no prompt)"
     info = {
-        "model": f"ResembleAI/chatterbox multilingual t3_model={T3_MODEL}",
+        "model": f"ResembleAI/chatterbox multilingual (chatterbox-tts {cb_ver}) t3={used_t3}",
         "device": "cpu",
         "sample_rate": model.sr,
         "language_id": "ar",
