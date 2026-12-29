@@ -1,0 +1,33 @@
+name: words
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        required: true
+permissions:
+  contents: read
+jobs:
+  words:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: install tools
+        run: pip install -q faster-whisper
+      - name: download audio
+        env:
+          URL: ${{ github.event.inputs.url }}
+        run: |
+          VID=$(python3 -c "import sys,re;u=sys.argv[1];m=re.search(r'(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})',u);print(m.group(1) if m else u)" "$URL")
+          echo VID=$VID
+          python3 scripts/getaudio.py "$VID" || true
+          ls -la audio.* diag.txt || true
+      - name: whisper words
+        run: python3 scripts/word_ts.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: word-ts
+          path: |
+            words.json
+            words.txt
