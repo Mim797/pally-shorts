@@ -30,6 +30,7 @@ type Seg = {
   text?: string;
   words?: Word[];
   lines?: string[];
+  lineTimes?: number[];
   card?: string | null;
 };
 
@@ -214,11 +215,13 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
   const weights = lines.map((l) => Math.max(4, l.replace(/[\u064B-\u0652\u0670\u0640]/g, '').length));
   const total = weights.reduce((a, b) => a + b, 0);
   let acc = 0;
-  const starts = weights.map((w) => {
-    const s = acc / total;
-    acc += w;
-    return s * dur;
-  });
+  const starts = seg.lineTimes
+    ? seg.lineTimes.map((t) => Math.min(dur, t))
+    : weights.map((w) => {
+        const s = acc / total;
+        acc += w;
+        return s * dur;
+      });
   const t = frame / FPS;
   const isTitle = seg.card === 'title';
   const isEnd = seg.card === 'end';
