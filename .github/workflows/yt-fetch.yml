@@ -1,0 +1,59 @@
+name: yt-fetch
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'comma separated URLs'
+        required: true
+        default: 'https://youtu.be/AWtoaCMXUhc,https://youtu.be/SUNe4tC_i6k'
+      whisper_model:
+        description: 'whisper model (small/base/medium)'
+        required: false
+        default: 'small'
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -U yt-dlp faster-whisper
+
+      - name: download + transcribe
+        env:
+          URLS: ${{ github.event.inputs.urls }}
+          WHISPER_MODEL: ${{ github.event.inputs.whisper_model }}
+        run: |
+          python3 scripts/ytfetch.py
+
+      - name: show summary
+        if: always()
+        run: cat out/summary.json || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yt-fetch
+          path: out/*
+          retention-days: 3
+
+      - name: publish release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(out/*)
+          if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
+          gh release delete yt-fetch --yes --cleanup-tag 2>/dev/null || true
+          gh release create yt-fetch "${files[@]}" \
+            --title "YT fetch" \
+            --notes "videos + transcripts + metadata"
