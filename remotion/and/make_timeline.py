@@ -99,6 +99,31 @@ for i, s in enumerate(shots):
     out_shots.append({'img': img, 'start': round(s['start'], 3), 'dur': round(s['dur'], 3),
                       'motion': m, 'contain': contain, 'flip': i % 2 == 1})
 
+EXTRA = {
+    'painting_rendicion': 'La_Rendición_de_Granada_-_Pradilla.jpg',
+    'painting_suspiro': 'El_suspiro_del_moro,_por_Francisco_Pradilla.jpg',
+    'painting_moriscos': 'Embarco_moriscos_en_el_Grao_de_valencia.jpg',
+    'painting_guadalete': 'El_rey_Don_Rodrigo_arengando_a_sus_tropas_en_la_batalla_de_Guadalete_(Museo_del_Prado).jpg',
+}
+
+OVR = {
+    'A2': ['painting_rendicion'],
+    'B2': ['painting_guadalete'],
+    'D5': ['painting_suspiro', 'painting_rendicion'],
+    'E2': ['painting_moriscos'],
+}
+MOTS = ['in', 'out', 'pan_r', 'pan_l', 'up', 'down']
+for it in tl:
+    if it['type'] == 'say' and it.get('id') in OVR:
+        keys = OVR[it['id']]
+        k = 0
+        for s in out_shots:
+            if it['start'] - 0.01 <= s['start'] < it['end'] - 0.01:
+                s['img'] = keys[k % len(keys)]
+                s['contain'] = False
+                s['motion'] = MOTS[k % len(MOTS)]
+                k += 1
+
 out = {
     'total': round(total, 3),
     'segments': segments,
@@ -112,6 +137,10 @@ images = {}
 for s in out_shots:
     k = s['img']
     if k in images:
+        continue
+    if k in EXTRA:
+        images[k] = ('https://commons.wikimedia.org/wiki/Special:FilePath/'
+                     + urllib.parse.quote(EXTRA[k]) + '?width=1920')
         continue
     fn = SD.IMAGES[k]['files'][0]
     images[k] = ('https://commons.wikimedia.org/wiki/Special:FilePath/'

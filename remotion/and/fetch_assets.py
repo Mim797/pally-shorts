@@ -1,4 +1,4 @@
-import json, os, sys, urllib.request
+import json, os, shutil, sys, urllib.request
 
 UA = "AndalusRemotionBot/1.0 (https://github.com/Mim797/pally-shorts; educational)"
 os.makedirs("public/img", exist_ok=True)
@@ -38,4 +38,18 @@ for name, url in fonts.items():
     with urllib.request.urlopen(req, timeout=90) as r:
         open(dst, "wb").write(r.read())
     print("font", name)
+
+# fallback: any image that failed gets a copy of a known-good one so the render never dies
+fallback = None
+for cand in ["alhambra_view", "alhambra_dusk", "cordoba_arches"]:
+    p = f"public/img/{cand}.jpg"
+    if os.path.exists(p):
+        fallback = p
+        break
+if fallback:
+    for key in imgs:
+        dst = f"public/img/{key}.jpg"
+        if not os.path.exists(dst) or os.path.getsize(dst) <= 20000:
+            shutil.copyfile(fallback, dst)
+            print("fallback", key)
 print("done")
