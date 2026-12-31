@@ -21,6 +21,13 @@ jobs:
         with:
           node-version: '20'
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python deps
+        run: pip install --quiet pillow numpy requests
+
       - name: Install deps
         working-directory: remotion/and
         run: npm install --no-audit --no-fund
