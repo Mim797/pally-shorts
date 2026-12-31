@@ -8,7 +8,6 @@ import {
   interpolate,
   spring,
   useVideoConfig,
-  Easing,
 } from 'remotion';
 import data from './timeline.json';
 
@@ -45,6 +44,7 @@ const Fonts: React.FC = () => (
 
 const ShotView: React.FC<{ s: Shot; i: number; durFrames: number }> = ({ s, i, durFrames }) => {
   const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
   const p = Math.min(1, frame / Math.max(1, durFrames - 1));
 
   let scale = 1.05;
@@ -79,7 +79,20 @@ const ShotView: React.FC<{ s: Shot; i: number; durFrames: number }> = ({ s, i, d
       break;
   }
 
+  // keyframed punch-in at the start of every shot
+  const punch = spring({ frame, fps, config: { damping: 12, stiffness: 180, mass: 0.5 } });
+  scale *= 1 + 0.055 * (1 - punch);
+
   const opacity = i === 0 ? 1 : interpolate(frame, [0, FADE], [0, 1], { extrapolateRight: 'clamp' });
+
+  // light leak sweeping across on the shot change
+  const leak = interpolate(frame, [0, 26], [0, 1], { extrapolateRight: 'clamp' });
+  const leakOp = interpolate(frame, [0, 4, 26], [0, 0.6, 0], { extrapolateRight: 'clamp' });
+  const leakStyle: React.CSSProperties = {
+    background: `radial-gradient(circle at ${-25 + 150 * leak}% 42%, rgba(255,214,140,0.85), rgba(255,214,140,0) 55%)`,
+    opacity: leakOp,
+    mixBlendMode: 'screen' as any,
+  };
 
   if (s.contain) {
     return (
@@ -103,11 +116,12 @@ const ShotView: React.FC<{ s: Shot; i: number; durFrames: number }> = ({ s, i, d
               height: 'auto',
               maxHeight: '72%',
               objectFit: 'contain',
-              transform: `scale(${1.06 - 0.06 * p})`,
+              transform: `scale(${(1.06 - 0.06 * p) * (1 + 0.03 * (1 - punch))})`,
               filter: 'drop-shadow(0 24px 60px rgba(0,0,0,0.65))',
             }}
           />
         </AbsoluteFill>
+        <AbsoluteFill style={leakStyle} />
       </AbsoluteFill>
     );
   }
@@ -126,6 +140,7 @@ const ShotView: React.FC<{ s: Shot; i: number; durFrames: number }> = ({ s, i, d
           transform: `translate(${tx}%, ${ty}%) scale(${scale})`,
         }}
       />
+      <AbsoluteFill style={leakStyle} />
     </AbsoluteFill>
   );
 };
@@ -153,7 +168,8 @@ const CaptionSeq: React.FC<{ seg: Seg; big?: boolean }> = ({ seg, big }) => {
   const lineStartF = Math.round(line[0].t0 * FPS);
   const since = frame - lineStartF;
   const op = interpolate(since, [0, 5], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const dy = interpolate(since, [0, 5], [18, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const dy = interpolate(since, [0, 5], [20, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const wipe = interpolate(since, [0, 8], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
 
   return (
     <AbsoluteFill
@@ -164,43 +180,54 @@ const CaptionSeq: React.FC<{ seg: Seg; big?: boolean }> = ({ seg, big }) => {
         direction: 'rtl',
       }}
     >
-      <div
-        style={{
-          opacity: op,
-          transform: `translateY(${dy}px)`,
-          fontFamily: 'Amiri, serif',
-          fontWeight: 700,
-          fontSize: big ? 118 : 82,
-          lineHeight: 1.25,
-          color: '#ffffff',
-          textShadow: '0 6px 24px rgba(0,0,0,0.92), 0 0 3px rgba(0,0,0,0.95)',
-          textAlign: 'center',
-          maxWidth: 960,
-          padding: '0 40px',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        {line.map((w, k) => {
-          const active = t >= w.t0 - 0.03 && t < w.t1 + 0.04;
-          const sinceW = (t - w.t0) * FPS;
-          const pop = active ? interpolate(sinceW, [0, 4, 9], [1, 1.18, 1.06], { extrapolateRight: 'clamp' }) : 1;
-          return (
-            <span
-              key={k}
-              style={{
-                color: active ? GOLD : '#ffffff',
-                margin: '0 12px',
-                display: 'inline-block',
-                transform: `scale(${pop}) translateY(${active ? -4 : 0}px)`,
-                textShadow: active
-                  ? '0 0 26px rgba(255,207,77,0.75), 0 6px 24px rgba(0,0,0,0.95)'
-                  : '0 6px 24px rgba(0,0,0,0.92), 0 0 3px rgba(0,0,0,0.95)',
-              }}
-            >
-              {w.w}
-            </span>
-          );
-        })}
+      <div style={{ opacity: op, transform: `translateY(${dy}px)`, textAlign: 'center' }}>
+        <div
+          style={{
+            fontFamily: 'Amiri, serif',
+            fontWeight: 700,
+            fontSize: big ? 118 : 82,
+            lineHeight: 1.25,
+            color: '#ffffff',
+            textShadow: '0 6px 24px rgba(0,0,0,0.92), 0 0 3px rgba(0,0,0,0.95)',
+            maxWidth: 960,
+            padding: '0 40px',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {line.map((w, k) => {
+            const active = t >= w.t0 - 0.03 && t < w.t1 + 0.04;
+            const sinceW = (t - w.t0) * FPS;
+            const pop = active ? interpolate(sinceW, [0, 4, 9], [1, 1.18, 1.06], { extrapolateRight: 'clamp' }) : 1;
+            return (
+              <span
+                key={k}
+                style={{
+                  color: active ? GOLD : '#ffffff',
+                  margin: '0 12px',
+                  display: 'inline-block',
+                  transform: `scale(${pop}) translateY(${active ? -4 : 0}px)`,
+                  textShadow: active
+                    ? '0 0 26px rgba(255,207,77,0.75), 0 6px 24px rgba(0,0,0,0.95)'
+                    : '0 6px 24px rgba(0,0,0,0.92), 0 0 3px rgba(0,0,0,0.95)',
+                }}
+              >
+                {w.w}
+              </span>
+            );
+          })}
+        </div>
+        {!big && (
+          <div
+            style={{
+              height: 5,
+              width: 420 * wipe,
+              margin: '14px auto 0',
+              borderRadius: 4,
+              background: 'linear-gradient(90deg, rgba(255,207,77,0), #ffcf4d, rgba(255,207,77,0))',
+              opacity: 0.9,
+            }}
+          />
+        )}
       </div>
     </AbsoluteFill>
   );
@@ -225,33 +252,44 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
   const t = frame / FPS;
   const isTitle = seg.card === 'title';
   const isEnd = seg.card === 'end';
-  const titleOp = isTitle ? interpolate(t, [0.2, 0.8, 3.0, 3.8], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }) : 0;
+  const titleOp = isTitle ? interpolate(t, [0.15, 0.6, 3.0, 3.7], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }) : 0;
+  const titleWords = String(D.title).split(' ');
 
   return (
     <AbsoluteFill style={{ direction: 'rtl' }}>
       {isTitle && (
-        <AbsoluteFill style={{ justifyContent: 'flex-start', alignItems: 'center', paddingTop: 300 }}>
-          <div style={{ opacity: titleOp, transform: `translateY(${(1 - titleOp) * 24}px)`, textAlign: 'center' }}>
-            <div
-              style={{
-                fontFamily: 'Amiri, serif',
-                fontWeight: 700,
-                fontSize: 118,
-                backgroundImage: 'linear-gradient(90deg,#ffcf4d,#fff6d8,#ffcf4d)',
-                backgroundSize: '200% 100%',
-                backgroundPosition: `${(frame * 3) % 200}% 0`,
-                WebkitBackgroundClip: 'text',
-                backgroundClip: 'text',
-                color: 'transparent',
-                filter: 'drop-shadow(0 8px 26px rgba(0,0,0,0.95))',
-              }}
-            >
-              {D.title}
+        <AbsoluteFill style={{ justifyContent: 'flex-start', alignItems: 'center', paddingTop: 150 }}>
+          <div style={{ opacity: titleOp, textAlign: 'center' }}>
+            <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'center', gap: 22 }}>
+              {titleWords.map((w, k) => {
+                const s = spring({ frame: frame - 4 - k * 5, fps: FPS, config: { damping: 14, mass: 0.6 } });
+                return (
+                  <span
+                    key={k}
+                    style={{
+                      fontFamily: 'Amiri, serif',
+                      fontWeight: 700,
+                      fontSize: 96,
+                      display: 'inline-block',
+                      transform: `translateY(${(1 - s) * 40}px) scale(${0.85 + 0.15 * s})`,
+                      backgroundImage: 'linear-gradient(90deg,#ffcf4d,#fff6d8,#ffcf4d)',
+                      backgroundSize: '200% 100%',
+                      backgroundPosition: `${(frame * 3) % 200}% 0`,
+                      WebkitBackgroundClip: 'text',
+                      backgroundClip: 'text',
+                      color: 'transparent',
+                      filter: 'drop-shadow(0 8px 26px rgba(0,0,0,0.95))',
+                    }}
+                  >
+                    {w}
+                  </span>
+                );
+              })}
             </div>
-            <div style={{ fontFamily: 'Amiri, serif', fontWeight: 700, fontSize: 62, color: CREAM, marginTop: 16, textShadow: '0 6px 22px rgba(0,0,0,0.95)' }}>
+            <div style={{ fontFamily: 'Amiri, serif', fontWeight: 700, fontSize: 50, color: CREAM, marginTop: 10, textShadow: '0 6px 22px rgba(0,0,0,0.95)' }}>
               {D.subtitle}
             </div>
-            <div style={{ height: 4, width: 420 * titleOp, background: GOLD, margin: '26px auto 0', borderRadius: 4 }} />
+            <div style={{ height: 4, width: 420 * titleOp, background: GOLD, margin: '18px auto 0', borderRadius: 4 }} />
           </div>
         </AbsoluteFill>
       )}
@@ -261,7 +299,7 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
           justifyContent: isEnd ? 'flex-start' : 'center',
           alignItems: 'center',
           paddingTop: isEnd ? 380 : 0,
-          paddingBottom: isEnd ? 0 : 380,
+          paddingBottom: isEnd ? 0 : 110,
         }}
       >
         <div style={{ textAlign: 'center', maxWidth: 980, padding: '0 50px' }}>
@@ -269,6 +307,7 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
             const f0 = starts[i] * FPS;
             const op = interpolate(frame - f0, [0, 12], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
             const dy = interpolate(frame - f0, [0, 12], [26, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+            const active = frame >= f0 && (i === lines.length - 1 || frame < starts[i + 1] * FPS);
             return (
               <div
                 key={i}
@@ -279,8 +318,10 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
                   fontWeight: 700,
                   fontSize: 68,
                   lineHeight: 1.85,
-                  color: CREAM,
-                  textShadow: '0 6px 26px rgba(0,0,0,0.95)',
+                  color: active ? '#ffffff' : CREAM,
+                  textShadow: active
+                    ? '0 0 26px rgba(255,207,77,0.45), 0 6px 26px rgba(0,0,0,0.95)'
+                    : '0 6px 26px rgba(0,0,0,0.95)',
                 }}
               >
                 {l}
@@ -304,7 +345,7 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
   );
 };
 
-/* ---------------- chapter cards ---------------- */
+/* ---------------- effects ---------------- */
 
 const Flash: React.FC = () => {
   const frame = useCurrentFrame();
@@ -334,14 +375,16 @@ const Dust: React.FC = () => {
   );
 };
 
+/* ---------------- chapter cards ---------------- */
+
 const ChapterCard: React.FC<{ ch: string[] }> = ({ ch }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const s1 = spring({ frame, fps, config: { damping: 200 } });
-  const s2 = spring({ frame: frame - 8, fps, config: { damping: 200 } });
   const ring = interpolate(frame, [0, 30], [0.4, 1.5], { extrapolateRight: 'clamp' });
   const ringOp = interpolate(frame, [0, 6, 30], [0, 0.55, 0], { extrapolateRight: 'clamp' });
   const shimmer = (frame * 3) % 200;
+  const words = String(ch[1]).split(' ');
   return (
     <AbsoluteFill style={{ backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', alignItems: 'center', direction: 'rtl' }}>
       <div
@@ -360,26 +403,89 @@ const ChapterCard: React.FC<{ ch: string[] }> = ({ ch }) => {
           {ch[0]}
         </div>
         <div style={{ height: 4, width: 560 * s1, background: GOLD, margin: '26px auto', borderRadius: 4, opacity: 0.9 }} />
-        <div
-          style={{
-            fontFamily: 'Amiri, serif',
-            fontWeight: 700,
-            fontSize: 150,
-            opacity: s2,
-            transform: `scale(${0.9 + 0.1 * s2})`,
-            backgroundImage: 'linear-gradient(90deg,#ffcf4d,#fff6d8,#ffcf4d)',
-            backgroundSize: '200% 100%',
-            backgroundPosition: `${shimmer}% 0`,
-            WebkitBackgroundClip: 'text',
-            backgroundClip: 'text',
-            color: 'transparent',
-            filter: 'drop-shadow(0 10px 30px rgba(0,0,0,0.9))',
-          }}
-        >
-          {ch[1]}
+        <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'center', gap: 26 }}>
+          {words.map((w, k) => {
+            const s = spring({ frame: frame - 6 - k * 6, fps, config: { damping: 14, mass: 0.6 } });
+            return (
+              <span
+                key={k}
+                style={{
+                  fontFamily: 'Amiri, serif',
+                  fontWeight: 700,
+                  fontSize: 140,
+                  display: 'inline-block',
+                  opacity: s,
+                  transform: `translateY(${(1 - s) * 46}px) scale(${0.88 + 0.12 * s})`,
+                  backgroundImage: 'linear-gradient(90deg,#ffcf4d,#fff6d8,#ffcf4d)',
+                  backgroundSize: '200% 100%',
+                  backgroundPosition: `${shimmer}% 0`,
+                  WebkitBackgroundClip: 'text',
+                  backgroundClip: 'text',
+                  color: 'transparent',
+                  filter: 'drop-shadow(0 10px 30px rgba(0,0,0,0.9))',
+                }}
+              >
+                {w}
+              </span>
+            );
+          })}
         </div>
       </div>
     </AbsoluteFill>
+  );
+};
+
+/* ---------------- chapter rail ---------------- */
+
+const ChapterRail: React.FC<{ segs: Seg[] }> = ({ segs }) => {
+  const frame = useCurrentFrame();
+  const t = frame / FPS;
+  const marks: { start: number; idx: number }[] = [];
+  segs.forEach((s) => {
+    if (s.type === 'pause' && s.card && String(s.card).startsWith('chapter')) {
+      const n = parseInt(String(s.card).replace('chapter', ''), 10);
+      marks.push({ start: s.start, idx: n - 1 });
+    }
+  });
+  const names = ['chapter1', 'chapter2', 'chapter3'].map((k) => ((D.chapters as any)[k] || ['', ''])[1]);
+  let active = -1;
+  marks.forEach((m) => {
+    if (t >= m.start) active = m.idx;
+  });
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        bottom: 58,
+        left: 0,
+        right: 0,
+        display: 'flex',
+        justifyContent: 'center',
+        gap: 26,
+        direction: 'rtl',
+        opacity: active >= 0 ? 1 : 0.35,
+      }}
+    >
+      {names.map((nm, i) => {
+        const on = i === active;
+        return (
+          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ width: on ? 16 : 9, height: on ? 16 : 9, borderRadius: 8, background: on ? GOLD : 'rgba(255,255,255,0.55)' }} />
+            <span
+              style={{
+                fontFamily: 'Amiri, serif',
+                fontWeight: 700,
+                fontSize: on ? 34 : 26,
+                color: on ? GOLD : 'rgba(255,255,255,0.72)',
+                textShadow: '0 4px 16px rgba(0,0,0,0.9)',
+              }}
+            >
+              {nm}
+            </span>
+          </div>
+        );
+      })}
+    </div>
   );
 };
 
@@ -390,7 +496,6 @@ export const Andalus: React.FC = () => {
   const { durationInFrames } = useVideoConfig();
   const shots: Shot[] = D.shots;
   const segs: Seg[] = D.segments;
-  const total = D.total as number;
 
   const fadeOut = interpolate(frame, [durationInFrames - 24, durationInFrames - 2], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const fadeIn = interpolate(frame, [0, 12], [0, 1], { extrapolateRight: 'clamp' });
@@ -469,6 +574,8 @@ export const Andalus: React.FC = () => {
         }
         return null;
       })}
+
+      <ChapterRail segs={segs} />
 
       {/* fade in / out */}
       <AbsoluteFill style={{ backgroundColor: '#000', opacity: Math.min(1 - fadeIn, 1 - fadeOut) }} />
