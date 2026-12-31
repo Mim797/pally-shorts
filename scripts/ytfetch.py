@@ -32,7 +32,7 @@ def chapters_from(desc):
     if not desc: return out
     for line in desc.splitlines():
         s = line.strip()
-        m = re.match('[(]?([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)[)]?[ ]*[-:|\u2022]?[ ]*(.+)', s)
+        m = re.match('[(]?([0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)[)]?[ ]*[-:|\\u2022]?[ ]*(.+)', s)
         if m:
             p = [int(x) for x in m.group(1).split(':')]
             t = p[-1] + p[-2]*60 + (p[-3]*3600 if len(p) > 2 else 0)
@@ -112,7 +112,7 @@ def process(i, url):
     ok = False
     for fn in (via_ytdlp, via_invidious, via_itag):
         try:
-            ok, meta = fn(url, vid, base)
+            ok, meta = (fn(url, base) if fn is via_ytdlp else fn(vid, base))
         except Exception as e:
             ok, meta = False, {'error': fn.__name__ + ': ' + str(e)}
         rec.update(meta)
