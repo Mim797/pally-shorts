@@ -81,7 +81,8 @@ const ShotView: React.FC<{ s: Shot; i: number; durFrames: number }> = ({ s, i, d
 
   // keyframed punch-in at the start of every shot
   const punch = spring({ frame, fps, config: { damping: 12, stiffness: 180, mass: 0.5 } });
-  scale *= 1 + 0.055 * (1 - punch);
+  scale *= 1 + 0.085 * (1 - punch);
+  const rot = (1 - punch) * (s.flip ? -1.3 : 1.3);
 
   const opacity = i === 0 ? 1 : interpolate(frame, [0, FADE], [0, 1], { extrapolateRight: 'clamp' });
 
@@ -137,7 +138,7 @@ const ShotView: React.FC<{ s: Shot; i: number; durFrames: number }> = ({ s, i, d
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          transform: `translate(${tx}%, ${ty}%) scale(${scale})`,
+          transform: `translate(${tx}%, ${ty}%) scale(${scale}) rotate(${rot}deg)`,
         }}
       />
       <AbsoluteFill style={leakStyle} />
@@ -155,7 +156,7 @@ const chunk = <T,>(arr: T[], n: number): T[][] => {
 
 const CaptionSeq: React.FC<{ seg: Seg; big?: boolean }> = ({ seg, big }) => {
   const frame = useCurrentFrame();
-  const t = frame / FPS;
+  const t = frame / FPS + 0.09;
   const words = seg.words || [];
   const lines = chunk(words, 3);
   if (lines.length === 0) return null;
@@ -167,8 +168,6 @@ const CaptionSeq: React.FC<{ seg: Seg; big?: boolean }> = ({ seg, big }) => {
   const line = lines[li];
   const lineStartF = Math.round(line[0].t0 * FPS);
   const since = frame - lineStartF;
-  const op = interpolate(since, [0, 5], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const dy = interpolate(since, [0, 5], [20, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const wipe = interpolate(since, [0, 8], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
 
   return (
@@ -180,7 +179,7 @@ const CaptionSeq: React.FC<{ seg: Seg; big?: boolean }> = ({ seg, big }) => {
         direction: 'rtl',
       }}
     >
-      <div style={{ opacity: op, transform: `translateY(${dy}px)`, textAlign: 'center' }}>
+      <div style={{ textAlign: 'center' }}>
         <div
           style={{
             fontFamily: 'Amiri, serif',
@@ -196,18 +195,21 @@ const CaptionSeq: React.FC<{ seg: Seg; big?: boolean }> = ({ seg, big }) => {
         >
           {line.map((w, k) => {
             const active = t >= w.t0 - 0.03 && t < w.t1 + 0.04;
-            const sinceW = (t - w.t0) * FPS;
-            const pop = active ? interpolate(sinceW, [0, 4, 9], [1, 1.18, 1.06], { extrapolateRight: 'clamp' }) : 1;
+            const wf = (t - (w.t0 - 0.05)) * FPS;
+            const app = Math.max(0, Math.min(1, wf / 4));
+            const s = active ? 1.24 : 1;
+            const pop = (0.6 + 0.4 * app) * s;
             return (
               <span
                 key={k}
                 style={{
                   color: active ? GOLD : '#ffffff',
+                  opacity: app,
                   margin: '0 12px',
                   display: 'inline-block',
-                  transform: `scale(${pop}) translateY(${active ? -4 : 0}px)`,
+                  transform: `translateY(${(1 - app) * 14 + (active ? -6 : 0)}px) scale(${pop})`,
                   textShadow: active
-                    ? '0 0 26px rgba(255,207,77,0.75), 0 6px 24px rgba(0,0,0,0.95)'
+                    ? '0 0 30px rgba(255,207,77,0.85), 0 6px 24px rgba(0,0,0,0.95)'
                     : '0 6px 24px rgba(0,0,0,0.92), 0 0 3px rgba(0,0,0,0.95)',
                 }}
               >
@@ -243,7 +245,7 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
   const total = weights.reduce((a, b) => a + b, 0);
   let acc = 0;
   const starts = seg.lineTimes
-    ? seg.lineTimes.map((t) => Math.min(dur, t))
+    ? seg.lineTimes.map((t) => Math.max(0, Math.min(dur, t - 0.09)))
     : weights.map((w) => {
         const s = acc / total;
         acc += w;
@@ -304,9 +306,9 @@ const PoemSeq: React.FC<{ seg: Seg }> = ({ seg }) => {
       >
         <div style={{ textAlign: 'center', maxWidth: 980, padding: '0 50px' }}>
           {lines.map((l, i) => {
-            const f0 = starts[i] * FPS;
-            const op = interpolate(frame - f0, [0, 12], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-            const dy = interpolate(frame - f0, [0, 12], [26, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+            const f0 = starts[i] * FPS - 4;
+            const op = interpolate(frame - f0, [0, 5], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+            const dy = interpolate(frame - f0, [0, 5], [18, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
             const active = frame >= f0 && (i === lines.length - 1 || frame < starts[i + 1] * FPS);
             return (
               <div
