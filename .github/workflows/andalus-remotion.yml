@@ -1,0 +1,56 @@
+name: andalus-remotion
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'optional note'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install deps
+        working-directory: remotion/and
+        run: npm install --no-audit --no-fund
+
+      - name: Make timeline
+        working-directory: remotion/and
+        run: python3 make_timeline.py
+
+      - name: Fetch images + fonts
+        working-directory: remotion/and
+        run: python3 fetch_assets.py
+
+      - name: Render
+        working-directory: remotion/and
+        run: npx remotion render src/index.ts Andalus out/andalus.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p --concurrency=4
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: andalus-remotion
+          path: remotion/and/out/andalus.mp4
+          retention-days: 14
+
+      - name: Publish release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete andalus-remotion --yes --cleanup-tag 2>/dev/null || true
+          gh release create andalus-remotion remotion/and/out/andalus.mp4 \
+            --title "قصة الأندلس — Remotion" \
+            --notes "صور متحركة و عناوين و ترجمة كلمة بكلمة بـRemotion (بلا صوت — الصوت يتركّب بعد)"
