@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       note:
-        description: 'optional note'
+        description: 'note'
         required: false
         default: ''
 
@@ -13,7 +13,7 @@ permissions:
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -21,11 +21,20 @@ jobs:
         with:
           node-version: '20'
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Fetch project source
         run: |
-          curl -fL -o /tmp/thawra_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_src5.zip
-          unzip -o /tmp/thawra_src.zip -d remotion/
+          curl -fL -o /tmp/thawra_v2_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_v2_src.zip
+          rm -rf remotion/thawra
+          unzip -o /tmp/thawra_v2_src.zip -d remotion/
           ls -la remotion/thawra remotion/thawra/src
+
+      - name: Build timeline from aligned words
+        working-directory: remotion/thawra
+        run: python3 build_timeline.py aligned.json src/timeline.json
 
       - name: Install deps
         working-directory: remotion/thawra
@@ -37,14 +46,39 @@ jobs:
 
       - name: Render
         working-directory: remotion/thawra
-        run: npx remotion render src/index.ts Thawra out/thawra.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p --concurrency=4
+        run: npx remotion render src/index.ts Thawra out/thawra_silent.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p --concurrency=4
+
+      - name: Mux audio + compress for Telegram
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, os
+          t = json.load(open('remotion/thawra/src/timeline.json'))
+          total = t['total']
+          print('total', total, 'shots', len(t['shots']), 'images', len(set(s['img'] for s in t['shots'])))
+          full = 'out/thawra_full.mp4'
+          tg = 'out/thawra_tg.mp4'
+          os.makedirs('out', exist_ok=True)
+          subprocess.run(['ffmpeg','-y','-v','error','-i','remotion/thawra/out/thawra_silent.mp4','-i','remotion/thawra/voice_v4s.mp3',
+            '-filter_complex','[1:a]aresample=48000,adelay=800|800,loudnorm=I=-16:TP=-1.5:LRA=11,apad[a]',
+            '-map','0:v','-map','[a]','-c:v','copy','-c:a','aac','-b:a','192k','-ar','48000',
+            '-t',str(total),'-movflags','+faststart', full], check=True)
+          vb = 600
+          base = ['ffmpeg','-y','-v','error','-i',full,'-c:v','libx264','-preset','medium','-b:v',f'{vb}k','-maxrate','880k','-bufsize','1800k','-passlogfile','/tmp/tgpass']
+          subprocess.run(base+['-pass','1','-an','-f','mp4','/dev/null'], check=True)
+          subprocess.run(base+['-pass','2','-c:a','aac','-b:a','96k','-movflags','+faststart', tg], check=True)
+          print('full', os.path.getsize(full), 'tg', os.path.getsize(tg))
+          assert os.path.getsize(tg) < 20*1024*1024
+          PY
 
       - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: thawra-remotion
-          path: remotion/thawra/out/thawra.mp4
+          path: |
+            out/thawra_tg.mp4
+            remotion/thawra/src/timeline.json
+            remotion/thawra/aligned.json
           retention-days: 14
 
       - name: Publish release
@@ -53,4 +87,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete thawra-remotion --yes --cleanup-tag 2>/dev/null || true
-          gh release create thawra-remotion remotion/thawra/out/thawra.mp4 --title "Thawra Remotion" --notes "Vertical 1080x1920 silent video; audio muxed after"
+          gh release create thawra-remotion out/thawra_tg.mp4 --title "Thawra Remotion v2" --notes "v2: whisper word sync (1 word at a time, 90ms lead), tightened audio 178s, 66 images"
