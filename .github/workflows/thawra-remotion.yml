@@ -27,14 +27,10 @@ jobs:
 
       - name: Fetch project source
         run: |
-          curl -fL -o /tmp/thawra_v2_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_v2_src.zip
+          curl -fL -o /tmp/thawra_v2_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_v2b_src.zip
           rm -rf remotion/thawra
           unzip -o /tmp/thawra_v2_src.zip -d remotion/
           ls -la remotion/thawra remotion/thawra/src
-
-      - name: Build timeline from aligned words
-        working-directory: remotion/thawra
-        run: python3 build_timeline.py aligned.json src/timeline.json
 
       - name: Install deps
         working-directory: remotion/thawra
@@ -42,7 +38,11 @@ jobs:
 
       - name: Fetch images + fonts
         working-directory: remotion/thawra
-        run: python3 fetch_assets.py
+        run: python3 fetch_assets.py || true
+
+      - name: Build timeline from aligned words (prune missing images)
+        working-directory: remotion/thawra
+        run: python3 build_timeline.py aligned.json src/timeline.json --prune public/img
 
       - name: Render
         working-directory: remotion/thawra
@@ -78,7 +78,7 @@ jobs:
           path: |
             out/thawra_tg.mp4
             remotion/thawra/src/timeline.json
-            remotion/thawra/aligned.json
+            remotion/thawra/images.json
           retention-days: 14
 
       - name: Publish release
@@ -87,4 +87,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete thawra-remotion --yes --cleanup-tag 2>/dev/null || true
-          gh release create thawra-remotion out/thawra_tg.mp4 --title "Thawra Remotion v2" --notes "v2: whisper word sync (1 word at a time, 90ms lead), tightened audio 178s, 66 images"
+          gh release create thawra-remotion out/thawra_tg.mp4 --title "Thawra Remotion v2" --notes "v2: whisper word sync (1 word at a time, 90ms lead), tightened audio 178s, more images"
