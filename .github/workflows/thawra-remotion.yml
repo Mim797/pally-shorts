@@ -36,6 +36,9 @@ jobs:
         working-directory: remotion/thawra
         run: npm install --no-audit --no-fund
 
+      - name: Install ffmpeg (static binary)
+        run: pip install imageio-ffmpeg
+
       - name: Fetch images + fonts
         working-directory: remotion/thawra
         run: python3 fetch_assets.py || true
@@ -51,19 +54,21 @@ jobs:
       - name: Mux audio + compress for Telegram
         run: |
           python3 - <<'PY'
-          import json, subprocess, os
+          import json, subprocess, os, imageio_ffmpeg
+          FF = imageio_ffmpeg.get_ffmpeg_exe()
+          print('ffmpeg', FF, os.path.exists(FF))
           t = json.load(open('remotion/thawra/src/timeline.json'))
           total = t['total']
           print('total', total, 'shots', len(t['shots']), 'images', len(set(s['img'] for s in t['shots'])))
           full = 'out/thawra_full.mp4'
           tg = 'out/thawra_tg.mp4'
           os.makedirs('out', exist_ok=True)
-          subprocess.run(['ffmpeg','-y','-v','error','-i','remotion/thawra/out/thawra_silent.mp4','-i','remotion/thawra/voice_v4s.mp3',
+          subprocess.run([FF,'-y','-v','error','-i','remotion/thawra/out/thawra_silent.mp4','-i','remotion/thawra/voice_v4s.mp3',
             '-filter_complex','[1:a]aresample=48000,adelay=800|800,loudnorm=I=-16:TP=-1.5:LRA=11,apad[a]',
             '-map','0:v','-map','[a]','-c:v','copy','-c:a','aac','-b:a','192k','-ar','48000',
             '-t',str(total),'-movflags','+faststart', full], check=True)
           vb = 600
-          base = ['ffmpeg','-y','-v','error','-i',full,'-c:v','libx264','-preset','medium','-b:v',f'{vb}k','-maxrate','880k','-bufsize','1800k','-passlogfile','/tmp/tgpass']
+          base = [FF,'-y','-v','error','-i',full,'-c:v','libx264','-preset','medium','-b:v',f'{vb}k','-maxrate','880k','-bufsize','1800k','-passlogfile','/tmp/tgpass']
           subprocess.run(base+['-pass','1','-an','-f','mp4','/dev/null'], check=True)
           subprocess.run(base+['-pass','2','-c:a','aac','-b:a','96k','-movflags','+faststart', tg], check=True)
           print('full', os.path.getsize(full), 'tg', os.path.getsize(tg))
@@ -77,9 +82,12 @@ jobs:
           name: thawra-remotion
           path: |
             out/thawra_tg.mp4
+            out/thawra_full.mp4
+            remotion/thawra/out/thawra_silent.mp4
             remotion/thawra/src/timeline.json
             remotion/thawra/images.json
           retention-days: 14
+          if-no-files-found: warn
 
       - name: Publish release
         if: success()
