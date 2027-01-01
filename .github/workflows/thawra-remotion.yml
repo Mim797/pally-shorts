@@ -27,10 +27,18 @@ jobs:
 
       - name: Fetch project source
         run: |
-          curl -fL -o /tmp/thawra_v2_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_v2b_src.zip
+          curl -fL -o /tmp/thawra_v2_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_v2c_src.zip
           rm -rf remotion/thawra
           unzip -o /tmp/thawra_v2_src.zip -d remotion/
           ls -la remotion/thawra remotion/thawra/src
+
+      - name: Cache images
+        uses: actions/cache@v4
+        with:
+          path: remotion/thawra/public/img
+          key: thawra-img-v2-${{ hashFiles('remotion/thawra/plan.json') }}
+          restore-keys: |
+            thawra-img-v2-
 
       - name: Install deps
         working-directory: remotion/thawra
@@ -41,7 +49,9 @@ jobs:
 
       - name: Fetch images + fonts
         working-directory: remotion/thawra
-        run: python3 fetch_assets.py || true
+        run: |
+          python3 fetch_assets.py
+          python3 fetch_assets.py
 
       - name: Build timeline from aligned words (prune missing images)
         working-directory: remotion/thawra
