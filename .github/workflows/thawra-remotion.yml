@@ -23,7 +23,7 @@ jobs:
 
       - name: Fetch project source
         run: |
-          curl -fL -o /tmp/thawra_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_src4.zip
+          curl -fL -o /tmp/thawra_src.zip https://github.com/Mim797/pally-shorts/releases/download/thawra-src/thawra_src5.zip
           unzip -o /tmp/thawra_src.zip -d remotion/
           ls -la remotion/thawra remotion/thawra/src
 
